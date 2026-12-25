@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{self, BufReader};
 use std::path::Path;
 
+#[cfg(any(not(windows), test))]
 use lzma_rust2::XzReader;
 
 /// The ending of this platform's release archive.
@@ -89,27 +90,12 @@ fn zip_file(archive: &Path, folder: &str, names: &[String], into: &Path) -> io::
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use std::io::Write;
+mod tests {
+    use keepster_testkit::release::Format;
 
     use super::*;
 
     const FOLDER: &str = "keepster-1.2.3-some-target";
-
-    /// Write at `path` a `.tar.xz` holding each of `entries`, a path and what the file there says.
-    pub(in crate::update) fn write_tar_xz(path: &Path, entries: &[(String, &str)]) {
-        let file = File::create(path).expect("the archive");
-        let xz = lzma_rust2::XzWriter::new(file, lzma_rust2::XzOptions::default()).expect("xz");
-        let mut tar = tar::Builder::new(xz);
-        for (name, content) in entries {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(content.len() as u64);
-            header.set_mode(0o755);
-            tar.append_data(&mut header, name, content.as_bytes())
-                .expect("an entry");
-        }
-        tar.into_inner().expect("the tar").finish().expect("the xz");
-    }
 
     /// The two binaries' names.
     fn names() -> [String; 2] {
@@ -142,29 +128,15 @@ pub(super) mod tests {
         names
     }
 
-    /// Write at `path` the Windows release's `.zip` holding `entries`.
-    pub(in crate::update) fn write_zip(path: &Path, entries: &[(String, &str)]) {
-        let mut zip = zip::ZipWriter::new(File::create(path).expect("the archive"));
-        let deflated = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-        for (name, content) in entries {
-            zip.start_file(name, deflated).expect("an entry");
-            zip.write_all(content.as_bytes()).expect("its content");
-        }
-        zip.finish().expect("the zip");
-    }
-
-    /// One archive format: how a test writes it, and how it is read.
-    type Format = (fn(&Path, &[(String, &str)]), Reader);
-
-    const FORMATS: &[Format] = &[(write_tar_xz, tar_xz), (write_zip, zip_file)];
+    /// Each archive format, as a test writes it, and its reader.
+    const FORMATS: &[(Format, Reader)] = &[(Format::TarXz, tar_xz), (Format::Zip, zip_file)];
 
     #[test]
     fn only_the_two_binaries_of_the_releases_folder_are_unpacked() {
-        for (write, read) in FORMATS {
+        for (format, read) in FORMATS {
             let directory = tempfile::tempdir().expect("a directory");
             let archive = directory.path().join("release");
-            write(&archive, &release());
+            format.write(&archive, &release());
             let into = directory.path().join("into");
             std::fs::create_dir(&into).expect("the destination");
 
@@ -183,12 +155,12 @@ pub(super) mod tests {
 
     #[test]
     fn a_binary_the_archive_does_not_hold_is_an_error_naming_it() {
-        for (write, read) in FORMATS {
+        for (format, read) in FORMATS {
             let directory = tempfile::tempdir().expect("a directory");
             let archive = directory.path().join("release");
             let mut entries = release();
             entries.retain(|(name, _)| !name.ends_with("keepster-tray"));
-            write(&archive, &entries);
+            format.write(&archive, &entries);
             let into = tempfile::tempdir().expect("a destination");
 
             let refused = extract_with(*read, &archive, FOLDER, &names(), into.path())

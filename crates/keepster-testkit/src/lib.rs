@@ -15,7 +15,7 @@
 //! each platform, and [`host`] names the machine any report was made on, while [`skips`] finds a test
 //! that prints a skip instead (ticket 70). [`conformance`] records what the operating system's watcher
 //! delivers for each documented class of change, and [`coverage`] which crate no test reaches, both
-//! gating nothing.
+//! gating nothing. [`release`] fakes a GitHub release for the tests of `keepster update`.
 
 pub mod bulk;
 pub mod conformance;
@@ -26,6 +26,7 @@ pub mod host;
 pub mod lines;
 mod loopback;
 pub mod platform;
+pub mod release;
 pub mod report;
 pub mod skips;
 pub mod thresholds;

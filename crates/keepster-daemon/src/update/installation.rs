@@ -3,7 +3,17 @@
 use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 
+use keepster_service::autostart::tray;
+
 use super::replace::Replacement;
+
+/// The name of the CLI's binary in a release, without the platform's ending.
+const CLI: &str = "keepster";
+
+/// The file names of a release's two binaries, the tray's first, as they are replaced.
+pub(super) fn binaries() -> [String; 2] {
+    [tray::BINARY, CLI].map(|name| format!("{name}{EXE_SUFFIX}"))
+}
 
 /// The running `keepster`, and the directory it is in.
 pub(super) struct Installation {
@@ -46,21 +56,22 @@ impl Installation {
             })
     }
 
-    /// The files of this installation to replace with the release's, unpacked into `from`.
+    /// The files of this installation to replace with the release's, unpacked into `from`, in the order
+    /// to replace them in: the tray first and `keepster` last. It is the running `keepster`'s version that
+    /// says whether there is anything to update, so a run that dies between the two is done over by the
+    /// next one, where the other order would have it say "up to date" and leave the old tray for good.
     pub(super) fn replacements(&self, from: &Path) -> Vec<Replacement> {
+        let [tray_name, cli_name] = binaries();
         let installed = [
-            ("keepster", self.keepster.clone()),
-            (
-                "keepster-tray",
-                self.directory().join(format!("keepster-tray{EXE_SUFFIX}")),
-            ),
+            (tray_name, tray::beside(&self.keepster)),
+            (cli_name, self.keepster.clone()),
         ];
         // A binary that is not there was never installed, and is not added.
         installed
             .into_iter()
             .filter(|(_, installed)| installed.is_file())
             .map(|(name, installed)| Replacement {
-                new: from.join(format!("{name}{EXE_SUFFIX}")),
+                new: from.join(name),
                 installed,
             })
             .collect()
@@ -109,7 +120,45 @@ mod tests {
         assert_eq!(installation.directory(), real);
         assert_eq!(
             replaced(&installation),
-            [real.join("keepster"), real.join("keepster-tray")]
+            [real.join("keepster-tray"), real.join("keepster")]
+        );
+    }
+
+    #[test]
+    fn the_tray_is_replaced_before_keepster() {
+        let tray = format!("keepster-tray{EXE_SUFFIX}");
+        let (_directory, directory) = directory(&["keepster", &tray]);
+
+        let installation = Installation::of(&directory.join("keepster")).expect("an installation");
+
+        assert_eq!(
+            replaced(&installation),
+            [directory.join(tray), directory.join("keepster")]
+        );
+    }
+
+    #[test]
+    fn each_binary_is_replaced_by_the_releases_one_whatever_name_keepster_has_here() {
+        let tray = format!("keepster-tray{EXE_SUFFIX}");
+        let (_directory, directory) = directory(&["renamed", &tray]);
+        let installation = Installation::of(&directory.join("renamed")).expect("an installation");
+
+        let pairs: Vec<(PathBuf, PathBuf)> = installation
+            .replacements(Path::new("from"))
+            .into_iter()
+            .map(|replacement| (replacement.new, replacement.installed))
+            .collect();
+
+        let from = Path::new("from");
+        assert_eq!(
+            pairs,
+            [
+                (from.join(&tray), directory.join(&tray)),
+                (
+                    from.join(format!("keepster{EXE_SUFFIX}")),
+                    directory.join("renamed")
+                ),
+            ]
         );
     }
 

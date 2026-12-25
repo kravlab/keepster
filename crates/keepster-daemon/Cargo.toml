@@ -88,11 +88,8 @@ vergen-gitcl = { version = "1.0.8", features = ["build"] }
 keepster-api.workspace = true
 keepster-path = { workspace = true, features = ["test-util"] }
 keepster-testkit.workspace = true
-# The tests build the release archives `keepster update` reads, which takes the xz encoder and, on every
-# platform, zip.
-lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "encoder"] }
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 serde_json = "1.0.151"
-tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["io-util", "process"] }
+# The reader of the Windows release's `.zip` is compiled into the tests of every platform.
 zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib"] }

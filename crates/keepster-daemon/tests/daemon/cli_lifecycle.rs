@@ -18,7 +18,7 @@ use crate::jobs::wait_until_runnable;
 const KEEPSTER: &str = env!("CARGO_BIN_EXE_keepster");
 
 /// Long enough for a loaded CI runner; each wait ends as soon as what it waits for happens.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 
 /// One user's worth of per-user directories, none of them the machine's own.
 pub(crate) struct Sandbox {

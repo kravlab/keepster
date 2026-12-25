@@ -29,9 +29,11 @@ start one. A reader who finds no "Update" in the tray menu will reasonably ask w
 - **The running tray is ended through its lock file.** The CLI reads the pid from `tray.pid`, ends that process,
   waits for the lock to be released and starts the new tray. `keepster install` does the same, so re-running the
   install script, or installing by hand, also leaves the new tray running.
-- **Files are replaced before anything restarts**, with the old ones moved aside, on every platform, so the capture
-  gap is the restart alone. The copies moved aside are the rollback: if the daemon does not answer `/v1/version`
-  with the new release in time, they are put back and the old daemon and tray restarted.
+- **Files are replaced before anything restarts**, with the old ones kept aside, on every platform, so the capture
+  gap is the restart alone. On Windows an old file is moved aside; elsewhere it is hard-linked or copied aside and
+  the new one renamed over it, so `keepster` is never missing. The files kept aside are the rollback: if the
+  daemon does not answer `/v1/version` with the new release in time, they are put back and the old daemon and tray
+  restarted.
 - **A rollback can leave Roots Unavailable.** If the new daemon started far enough to rewrite Registry records to a
   newer container version (ADR 0010), the old daemon finds them too new (`store_too_new`) until a later Update
   succeeds.

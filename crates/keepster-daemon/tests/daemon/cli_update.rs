@@ -2,18 +2,22 @@
 //! it updates is a copy of the binary under test with a stand-in `keepster-tray` beside it, in a
 //! sandbox directory, so no binary the suite runs is ever replaced, and nothing is asked of the network.
 //!
+//! The refusal of a platform with no release has no test here, as the platform is fixed when the binary
+//! is built; it is unit-tested in `src/update/tests.rs` and `src/update/target.rs`.
+//!
 //! Unix only, as the sandbox is.
 #![cfg(unix)]
 
 mod fixture;
 
 use std::os::unix::fs::PermissionsExt;
+use std::process::Stdio;
 
-use crate::cli_lifecycle::Sandbox;
+use crate::cli_lifecycle::{PATIENCE, Sandbox, eventually, signal};
 #[cfg(target_os = "linux")]
 use crate::cli_service::installed_unit;
 use crate::cli_service::text;
-use fixture::{Installation, NEW, latest_sums, release};
+use fixture::{Installation, NEW, hold_archive, latest_sums, release};
 
 /// This build's version: what the installation under test is.
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
@@ -141,7 +145,7 @@ async fn a_releases_root_that_is_neither_https_nor_a_file_is_refused() {
         &installation,
         "http://example.com/releases",
         1,
-        &["https:// or file://", "nothing was changed"],
+        &["https:// nor a file://", "nothing was changed"],
     )
     .await;
 }
@@ -170,6 +174,58 @@ async fn an_installation_directory_that_is_not_writable_is_refused_before_anythi
         )),
         "{stderr}"
     );
+}
+
+/// Send `sent` (`INT`, `TERM`) to an Update whose archive is being fetched, and expect it to end at once
+/// with `code`, to say so, and to leave nothing behind.
+async fn expect_interrupted(sent: &str, code: i32) {
+    let sandbox = Sandbox::new();
+    let installation = Installation::new(&sandbox);
+    let releases = release(&sandbox, "99.0.0", &NEW);
+    hold_archive(&sandbox, "99.0.0");
+    let before = installation.contents();
+    // The sandbox's `TMPDIR`, which only the Update's temporary directory is ever in.
+    let temporary = sandbox.scratch("r");
+    let is_empty = || {
+        let mut entries = std::fs::read_dir(&temporary).expect("the TMPDIR");
+        entries.next().is_none()
+    };
+    assert!(is_empty(), "nothing is there before the Update");
+
+    let update = installation
+        .command(&sandbox, &releases)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("keepster update starts");
+    eventually("the Update's temporary directory", || async {
+        (!is_empty()).then_some(())
+    })
+    .await;
+    signal(update.id().expect("running"), sent);
+    let run = tokio::time::timeout(PATIENCE, update.wait_with_output())
+        .await
+        .expect("it ends though the archive never comes")
+        .expect("its output");
+
+    let stderr = text(&run.stderr);
+    assert_eq!(run.status.code(), Some(code), "{stderr}");
+    assert_eq!(
+        stderr,
+        "keepster: the update was interrupted; nothing was changed\n"
+    );
+    assert_eq!(installation.contents(), before);
+    assert!(is_empty(), "the temporary directory is left");
+}
+
+#[tokio::test]
+async fn an_interrupt_during_the_download_ends_it_at_once_and_leaves_nothing() {
+    expect_interrupted("INT", 130).await;
+}
+
+#[tokio::test]
+async fn a_termination_during_the_download_ends_it_at_once_and_leaves_nothing() {
+    expect_interrupted("TERM", 143).await;
 }
 
 #[tokio::test]

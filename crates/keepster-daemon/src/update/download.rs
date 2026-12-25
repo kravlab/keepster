@@ -19,7 +19,7 @@ pub(super) fn text(releases: &Releases, file: &str) -> Result<String, String> {
         .open(file)?
         .take(TEXT_LIMIT)
         .read_to_string(&mut text)
-        .map_err(|error| format!("could not fetch {}: {error}", releases.location(file)))?;
+        .map_err(|error| releases.unfetched(file, error))?;
 
     Ok(text)
 }
@@ -32,8 +32,7 @@ pub(super) fn checked(
     sha256: &str,
     into: &Path,
 ) -> Result<(), String> {
-    let unfetched =
-        |error: std::io::Error| format!("could not fetch {}: {error}", releases.location(file));
+    let unfetched = |error: std::io::Error| releases.unfetched(file, error);
     let unsaved = |error: std::io::Error| format!("could not save {}: {error}", into.display());
     let mut from = releases.open(file)?;
     let mut to = File::create(into).map_err(unsaved)?;

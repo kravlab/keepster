@@ -1,6 +1,7 @@
 //! Where releases are fetched from, laid out as GitHub's, and the fetching.
 
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
@@ -53,7 +54,7 @@ impl Releases {
             None if url.starts_with("https://") => Source::Https(native_client()?),
             None => {
                 return Err(format!(
-                    "KEEPSTER_RELEASES_URL is {url}, which is neither an https:// or file:// URL"
+                    "KEEPSTER_RELEASES_URL is {url}, which is neither an https:// nor a file:// URL"
                 ));
             }
         };
@@ -65,18 +66,22 @@ impl Releases {
 
     /// `file`, a path within the releases' layout, opened for reading.
     pub(super) fn open(&self, file: &str) -> Result<Box<dyn Read>, String> {
-        let location = self.location(file);
-        let unreachable = |why: String| format!("could not fetch {location}: {why}");
         match &self.source {
             Source::Folder(folder) => match File::open(folder.join(file)) {
-                Ok(file) => Ok(Box::new(file)),
-                Err(error) => Err(unreachable(error.to_string())),
+                Ok(opened) => Ok(Box::new(opened)),
+                Err(error) => Err(self.unfetched(file, error)),
             },
-            Source::Https(agent) => match agent.get(&location).call() {
+            Source::Https(agent) => match agent.get(self.location(file)).call() {
                 Ok(response) => Ok(Box::new(response.into_body().into_reader())),
-                Err(error) => Err(unreachable(error.to_string())),
+                Err(error) => Err(self.unfetched(file, error)),
             },
         }
+    }
+
+    /// What a person is told when `file`, a path within the releases' layout, could not be fetched,
+    /// `why` being the reason.
+    pub(super) fn unfetched(&self, file: &str, why: impl Display) -> String {
+        format!("could not fetch {}: {why}", self.location(file))
     }
 
     /// The URL of `file`, a path within the releases' layout.
@@ -211,7 +216,8 @@ pub(super) mod tests {
                 .expect("refused");
 
             assert!(
-                refused.contains(setting) && refused.contains("https:// or file://"),
+                refused.contains(setting)
+                    && refused.contains("neither an https:// nor a file:// URL"),
                 "{refused}"
             );
         }

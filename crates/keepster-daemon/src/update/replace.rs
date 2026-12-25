@@ -1,8 +1,10 @@
 //! Putting new binaries in place of installed ones, all of them or none.
 //!
 //! A running executable cannot be written over everywhere, and on Windows cannot be replaced, but it can
-//! be renamed: so each installed file is moved aside and the new one renamed into its place. The files
-//! moved aside stay, as the previous release.
+//! be renamed. So on Windows each installed file is moved aside and the new one renamed into its place.
+//! Elsewhere the new one is renamed over the installed file, which is atomic, so there is a program at the
+//! installed path at every moment, and the old file is kept aside first: by a hard link, or by a copy
+//! where that is refused. The files kept aside stay, as the previous release.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -10,6 +12,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::Failed;
+
+#[cfg(test)]
+mod tests;
 
 /// One binary to replace.
 pub(super) struct Replacement {
@@ -19,21 +24,31 @@ pub(super) struct Replacement {
     pub(super) installed: PathBuf,
 }
 
-/// Replace every installed file of `files`, moving each aside as `<name>.old-<suffix>`. The renames
-/// are made with `rename`, which is `std::fs::rename` but in a test of its failing.
+/// Replace every installed file of `files`, one after another in the order given, keeping each old one as
+/// `<name>.old-<suffix>`. A failure leaves the directory as it was, unless putting an old file back fails
+/// too, which the error says, with where that file is. What earlier runs that died left staged for these
+/// files is removed first.
+///
+/// `windows` picks the platform's way, and is a parameter so that both are tested on any platform. The
+/// links are made with `link` and the renames with `rename`, which are `std::fs::hard_link` and
+/// `std::fs::rename` but in a test of their failing.
 pub(super) fn replace(
     files: &[Replacement],
     suffix: &str,
+    windows: bool,
+    link: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
     rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), Failed> {
+    for file in files {
+        remove_leftovers(&file.installed);
+    }
     // Every new file is beside its final name before any installed one is touched, so what can fail
     // for lack of space or of permission fails with the installation as it was.
     let staged: Vec<PathBuf> = files
         .iter()
         .map(|file| {
-            let mut name = OsString::from(".");
-            name.push(file_name(&file.installed));
-            name.push(format!(".new-{suffix}"));
+            let mut name = staged_prefix(&file.installed);
+            name.push(suffix);
             file.installed.with_file_name(name)
         })
         .collect();
@@ -43,16 +58,28 @@ pub(super) fn replace(
             return Err(format!("could not write {}: {error}", copy.display()).into());
         }
     }
-    // The installed files moved aside so far, and where to.
+    // The installed files to put back should a later step fail, and where each one is kept.
     let mut moved = Vec::new();
     let swapped = files.iter().zip(&staged).try_for_each(|(file, staged)| {
         let mut name = file_name(&file.installed).to_owned();
         name.push(format!(".old-{suffix}"));
         let aside = file.installed.with_file_name(name);
         let failed = |error| format!("could not replace {}: {error}", file.installed.display());
-        rename(&file.installed, &aside).map_err(failed)?;
-        moved.push((&file.installed, aside));
-        rename(staged, &file.installed).map_err(failed)
+        if windows {
+            rename(&file.installed, &aside).map_err(failed)?;
+            moved.push((&file.installed, aside));
+            rename(staged, &file.installed).map_err(failed)
+        } else {
+            keep(&file.installed, &aside, link).map_err(failed)?;
+            // Over the installed file, atomically: its path is never without a program.
+            rename(staged, &file.installed).map_err(|error| {
+                // The installed file is as it was, so what was kept of it goes rather than back.
+                let _ = fs::remove_file(&aside);
+                failed(error)
+            })?;
+            moved.push((&file.installed, aside));
+            Ok(())
+        }
     });
     let Err(mut why) = swapped else {
         return Ok(());
@@ -73,6 +100,24 @@ pub(super) fn replace(
     Err(Failed { why, unchanged })
 }
 
+/// Keep what is at `installed` at `aside` too, leaving it where it is: by a hard link made with `link`,
+/// or by a copy where that is refused.
+fn keep(
+    installed: &Path,
+    aside: &Path,
+    link: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    // Whatever the refusal: a filesystem with no hard links does not say so in one way only.
+    if link(installed, aside).is_ok() {
+        return Ok(());
+    }
+
+    fs::copy(installed, aside).map(drop).inspect_err(|_| {
+        // What was copied before it stopped; nothing can be done about one that will not go.
+        let _ = fs::remove_file(aside);
+    })
+}
+
 /// Remove the staged copies that are still there.
 fn remove(staged: &[PathBuf]) {
     for path in staged {
@@ -81,12 +126,41 @@ fn remove(staged: &[PathBuf]) {
     }
 }
 
+/// Remove the copies staged for `installed` by runs that died before they could: the files beside it
+/// named as [`staged_prefix`] has it, followed by the 16 hexadecimal digits an Update's suffix is.
+fn remove_leftovers(installed: &Path) {
+    let prefix = staged_prefix(installed);
+    let Some(entries) = installed.parent().and_then(|bin| fs::read_dir(bin).ok()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let suffix = name
+            .as_encoded_bytes()
+            .strip_prefix(prefix.as_encoded_bytes());
+        if suffix.is_some_and(|it| it.len() == 16 && it.iter().all(u8::is_ascii_hexdigit)) {
+            // One that will not go is in the way of nothing: this run's copies have another suffix.
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// What the name of a copy staged for `installed` begins with, its suffix following.
+fn staged_prefix(installed: &Path) -> OsString {
+    let mut name = OsString::from(".");
+    name.push(file_name(installed));
+    name.push(".new-");
+
+    name
+}
+
 /// The last part of `path`, which every installed file has.
 fn file_name(path: &Path) -> &OsStr {
     path.file_name().unwrap_or(path.as_os_str())
 }
 
-/// Copy `new` to `staged`, as a program anyone may run.
+/// Copy `new` to `staged`, as a program anyone may run, and onto the disk: what takes an installed
+/// file's place must not be left empty by a crash that follows.
 fn stage(new: &Path, staged: &Path) -> io::Result<()> {
     fs::copy(new, staged)?;
     #[cfg(unix)]
@@ -96,176 +170,6 @@ fn stage(new: &Path, staged: &Path) -> io::Result<()> {
         fs::set_permissions(staged, fs::Permissions::from_mode(0o755))?;
     }
 
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-
-    /// An installation of the old binaries, and the new ones outside it.
-    struct Installation {
-        directory: tempfile::TempDir,
-    }
-
-    impl Installation {
-        const NAMES: [&str; 2] = ["keepster", "keepster-tray"];
-
-        fn new() -> Self {
-            let directory = tempfile::tempdir().expect("a directory");
-            for (folder, age) in [("bin", "old"), ("new", "new")] {
-                std::fs::create_dir(directory.path().join(folder)).expect("a folder");
-                for name in Self::NAMES {
-                    let path = directory.path().join(folder).join(name);
-                    std::fs::write(path, format!("the {age} {name}")).expect("a binary");
-                }
-            }
-
-            Self { directory }
-        }
-
-        fn bin(&self) -> PathBuf {
-            self.directory.path().join("bin")
-        }
-
-        fn replacements(&self) -> Vec<Replacement> {
-            Self::NAMES
-                .iter()
-                .map(|name| Replacement {
-                    new: self.directory.path().join("new").join(name),
-                    installed: self.bin().join(name),
-                })
-                .collect()
-        }
-
-        /// Every file of the installation directory, and what it says.
-        fn contents(&self) -> BTreeMap<String, String> {
-            std::fs::read_dir(self.bin())
-                .expect("the installation")
-                .map(|entry| {
-                    let entry = entry.expect("an entry");
-                    let content = std::fs::read_to_string(entry.path()).expect("a file");
-                    (entry.file_name().into_string().expect("UTF-8"), content)
-                })
-                .collect()
-        }
-    }
-
-    /// `files` as [`Installation::contents`] reads them.
-    fn files(files: &[(&str, &str)]) -> BTreeMap<String, String> {
-        files
-            .iter()
-            .map(|(name, content)| ((*name).to_owned(), (*content).to_owned()))
-            .collect()
-    }
-
-    #[test]
-    fn each_new_binary_takes_its_place_and_the_old_one_is_moved_aside() {
-        let installation = Installation::new();
-
-        replace(&installation.replacements(), "s", &mut |from, to| {
-            std::fs::rename(from, to)
-        })
-        .expect("replaced");
-
-        assert_eq!(
-            installation.contents(),
-            files(&[
-                ("keepster", "the new keepster"),
-                ("keepster-tray", "the new keepster-tray"),
-                ("keepster.old-s", "the old keepster"),
-                ("keepster-tray.old-s", "the old keepster-tray"),
-            ])
-        );
-        #[cfg(unix)]
-        for name in Installation::NAMES {
-            use std::os::unix::fs::PermissionsExt;
-
-            let installed = installation.bin().join(name);
-            let mode = std::fs::metadata(installed)
-                .expect("it")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o755, "{name}");
-        }
-    }
-
-    /// A rename that fails on the calls `failing` picks, counted from 0, saying `refused`.
-    fn failing_rename(
-        failing: impl Fn(usize) -> bool,
-    ) -> impl FnMut(&Path, &Path) -> io::Result<()> {
-        let mut calls = 0;
-        move |from, to| {
-            let call = calls;
-            calls += 1;
-            if failing(call) {
-                return Err(io::Error::other("refused"));
-            }
-            std::fs::rename(from, to)
-        }
-    }
-
-    #[test]
-    fn a_rename_failing_at_any_point_leaves_the_installation_as_it_was() {
-        // Each binary takes two renames: the old one aside, the new one into place.
-        for failing in 0..4 {
-            let installation = Installation::new();
-            let before = installation.contents();
-
-            let failed = replace(
-                &installation.replacements(),
-                "s",
-                &mut failing_rename(|call| call == failing),
-            )
-            .expect_err("a rename failed");
-
-            assert_eq!(installation.contents(), before, "rename {failing}");
-            assert!(failed.unchanged, "rename {failing}");
-            let replaced = installation.bin().join(Installation::NAMES[failing / 2]);
-            let said = format!("could not replace {}: refused", replaced.display());
-            assert_eq!(failed.why, said, "rename {failing}");
-        }
-    }
-
-    #[test]
-    fn a_previous_binary_that_cannot_be_put_back_is_said_to_be_where_it_is() {
-        let installation = Installation::new();
-
-        // The last rename of the four fails, and every one after it, so nothing can be put back.
-        let failed = replace(
-            &installation.replacements(),
-            "s",
-            &mut failing_rename(|call| call >= 3),
-        )
-        .expect_err("a rename failed");
-
-        assert!(!failed.unchanged);
-        for name in Installation::NAMES {
-            let installed = installation.bin().join(name);
-            let aside = installation.bin().join(format!("{name}.old-s"));
-            let said = format!(
-                "the previous {} is at {}",
-                installed.display(),
-                aside.display()
-            );
-            assert!(failed.why.contains(&said), "{}", failed.why);
-        }
-    }
-
-    #[test]
-    fn a_new_binary_that_cannot_be_copied_in_leaves_the_installation_as_it_was() {
-        let installation = Installation::new();
-        let before = installation.contents();
-        let replacements = installation.replacements();
-        std::fs::remove_file(&replacements[1].new).expect("gone");
-
-        let failed = replace(&replacements, "s", &mut failing_rename(|_| false))
-            .expect_err("nothing to copy");
-
-        assert_eq!(installation.contents(), before);
-        assert!(failed.unchanged);
-        assert!(failed.why.contains("keepster-tray"), "{}", failed.why);
-    }
+    // Opened for writing, without which Windows does not flush a file.
+    fs::OpenOptions::new().write(true).open(staged)?.sync_all()
 }

@@ -35,6 +35,13 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "macros", "time", "process"] }
 toml = "1.1.6"
+# The releases faked for the tests of `keepster update`: the archives, both formats on every platform,
+# and their checksums, with the versions and features `keepster-daemon` reads them with, and the xz
+# encoder besides.
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "encoder"] }
+sha2 = "0.11.0"
+tar = { version = "0.4.47", default-features = false }
+zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib"] }
 
 [dev-dependencies]
 # Measures the bulk generator's compressibility as ticket 30 measured the figure it targets: zlib at

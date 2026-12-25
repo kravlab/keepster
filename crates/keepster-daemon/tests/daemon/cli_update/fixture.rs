@@ -2,13 +2,12 @@
 //! GitHub's layout.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use lzma_rust2::{XzOptions, XzWriter};
-use sha2::{Digest, Sha256};
+use keepster_testkit::release::{Format, archive_path, publish};
+use tokio::process::Command;
 
 use crate::cli_lifecycle::{Sandbox, install_copy};
 
@@ -52,11 +51,16 @@ impl Installation {
         Self { directory }
     }
 
+    /// The installed `keepster update` against the releases at `releases`, to be run.
+    pub(super) fn command(&self, sandbox: &Sandbox, releases: &str) -> Command {
+        let mut command = sandbox.command_of(&self.directory.join("keepster"), &["update"]);
+        command.env("KEEPSTER_RELEASES_URL", releases);
+        command
+    }
+
     /// Run the installed `keepster update` against the releases at `releases`.
     pub(super) async fn update(&self, sandbox: &Sandbox, releases: &str) -> Output {
-        sandbox
-            .command_of(&self.directory.join("keepster"), &["update"])
-            .env("KEEPSTER_RELEASES_URL", releases)
+        self.command(sandbox, releases)
             .output()
             .await
             .expect("keepster update runs")
@@ -91,36 +95,24 @@ pub(super) fn latest_sums(sandbox: &Sandbox) -> PathBuf {
         .join("latest/download/SHA256SUMS")
 }
 
+/// Put a FIFO nothing writes to in place of the archive of the release `version` that [`release`]
+/// published in `sandbox`, so that fetching it never ends.
+pub(super) fn hold_archive(sandbox: &Sandbox, version: &str) {
+    let releases = sandbox.scratch("releases");
+    let archive = archive_path(&releases, version, target(), Format::NATIVE);
+    std::fs::remove_file(&archive).expect("the archive");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&archive)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo {}", archive.display());
+}
+
 /// Publish the release `version`, holding `binaries`, in the releases folder of `sandbox`, make it the
 /// latest, and return that folder's URL.
 pub(super) fn release(sandbox: &Sandbox, version: &str, binaries: &[(&str, &str)]) -> String {
     let releases = sandbox.scratch("releases");
-    let folder = releases.join(format!("download/v{version}"));
-    std::fs::create_dir_all(&folder).expect("the release");
-    let name = format!("keepster-{version}-{}", target());
-    let archive = folder.join(format!("{name}.tar.xz"));
-
-    let file = File::create(&archive).expect("the archive");
-    let xz = XzWriter::new(file, XzOptions::default()).expect("xz");
-    let mut tar = tar::Builder::new(xz);
-    for (binary, content) in binaries {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(content.len() as u64);
-        header.set_mode(0o755);
-        tar.append_data(&mut header, format!("{name}/{binary}"), content.as_bytes())
-            .expect("an entry");
-    }
-    tar.into_inner().expect("the tar").finish().expect("the xz");
-
-    let checksum: String = Sha256::digest(std::fs::read(&archive).expect("the archive"))
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let sums = format!("{checksum}  {name}.tar.xz\n");
-    std::fs::write(folder.join("SHA256SUMS"), &sums).expect("its checksums");
-    let latest = latest_sums(sandbox);
-    std::fs::create_dir_all(latest.parent().expect("a parent")).expect("the latest");
-    std::fs::write(latest, sums).expect("its checksums");
+    publish(&releases, version, target(), Format::NATIVE, binaries);
 
     format!("file://{}", releases.display())
 }

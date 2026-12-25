@@ -1,11 +1,14 @@
 //! A whole Update, against releases faked in a folder of GitHub's layout, of an installation of
 //! stand-in binaries. Nothing is run and nothing is asked of the network.
+//!
+//! These scenarios repeat, on purpose, those the Sandbox runs with the real binary
+//! (`tests/daemon/cli_update.rs`): the Sandbox is Unix only, so these are the only run on Windows.
 
-use sha2::{Digest, Sha256};
+use keepster_testkit::release::{Format, publish};
 use std::collections::BTreeMap;
+use std::env::consts::EXE_SUFFIX;
 use tempfile::TempDir;
 
-use super::archive::tests::{write_tar_xz, write_zip};
 use super::releases::tests::file_url;
 use super::*;
 
@@ -19,6 +22,8 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// Install the old `keepster` and `keepster-tray` in a temporary directory, beside an empty one
+    /// for the releases.
     fn new() -> Self {
         let installation = tempfile::tempdir().expect("a directory");
         for name in ["keepster", "keepster-tray"] {
@@ -34,34 +39,27 @@ impl Fixture {
 
     /// Publish the release `version`, holding the new binaries, as the latest.
     fn publish(&self, version: &str) {
-        let folder = self.releases.path().join(format!("download/v{version}"));
-        std::fs::create_dir_all(&folder).expect("the release");
         let target = target::release_target(OS, ARCH).expect("a platform with releases");
-        let name = format!("keepster-{version}-{target}");
-        let entries = ["keepster", "keepster-tray"]
-            .map(|binary| (format!("{name}/{binary}{EXE_SUFFIX}"), "new"));
-        let file = format!("{name}{}", archive::SUFFIX);
-        let write = if cfg!(windows) {
-            write_zip
-        } else {
-            write_tar_xz
-        };
-        write(&folder.join(&file), &entries);
-
-        let checksum: String =
-            Sha256::digest(std::fs::read(folder.join(&file)).expect("the archive"))
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-        let latest = self.releases.path().join("latest/download");
-        std::fs::create_dir_all(&latest).expect("the latest");
-        std::fs::write(latest.join("SHA256SUMS"), format!("{checksum}  {file}\n"))
-            .expect("its checksums");
+        let binaries =
+            ["keepster", "keepster-tray"].map(|binary| (format!("{binary}{EXE_SUFFIX}"), "new"));
+        publish(
+            self.releases.path(),
+            version,
+            target,
+            Format::NATIVE,
+            &binaries,
+        );
     }
 
     /// Update the installation from the releases folder.
     fn update(&self) -> Result<String, Failed> {
+        self.update_as(&Attempt::default())
+    }
+
+    /// Update the installation from the releases folder, as the Update `attempt` is.
+    fn update_as(&self, attempt: &Attempt) -> Result<String, Failed> {
         run(
+            attempt,
             &self
                 .installation
                 .path()
@@ -184,6 +182,7 @@ fn a_platform_with_no_release_is_refused_before_anything_is_fetched() {
 
     // With nothing published, anything fetched first would be what is complained about.
     let refused = run(
+        &Attempt::default(),
         &fixture
             .installation
             .path()
@@ -212,6 +211,28 @@ fn a_tray_that_was_never_installed_is_not_added() {
 
     assert_eq!(fixture.binary("keepster"), "new");
     assert!(!fixture.contents().contains_key(&tray));
+}
+
+#[test]
+fn an_interrupt_is_not_acted_on_once_the_replacing_has_begun() {
+    let fixture = Fixture::new();
+    fixture.publish("99.0.0");
+    let attempt = Attempt::default();
+    fixture.update_as(&attempt).expect("updated");
+
+    assert!(!attempt.interrupt());
+}
+
+#[test]
+fn an_update_already_interrupted_writes_nothing_into_the_installation_directory() {
+    // With nothing published, anything fetched first would be what is complained about.
+    let fixture = Fixture::new();
+    let attempt = Attempt::default();
+    assert!(attempt.interrupt());
+
+    let refused = fixture.update_as(&attempt).expect_err("interrupted");
+
+    assert_eq!(refused.why, INTERRUPTED);
 }
 
 #[test]

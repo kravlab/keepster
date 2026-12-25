@@ -205,7 +205,7 @@ async fn run_daemon(
 ///
 /// Either way the stop sequence follows: drain the capture in flight, then flush every pending debounce
 /// window (ticket 05). Task Scheduler ends a task outright, which the store survives as it survives any
-/// kill.
+/// kill. An Update is stopped by the same signals, in its own way.
 struct StopSignals {
     #[cfg(unix)]
     terminate: tokio::signal::unix::Signal,
@@ -220,18 +220,41 @@ impl StopSignals {
         })
     }
 
-    /// Wait until a stop is asked for.
+    /// Wait until a stop is asked for, and return what asked for it. An interrupt is taken over when the
+    /// wait begins.
     #[cfg(unix)]
-    async fn requested(mut self) -> std::io::Result<()> {
+    async fn requested(mut self) -> std::io::Result<StopSignal> {
         tokio::select! {
-            interrupted = tokio::signal::ctrl_c() => interrupted,
-            _ = self.terminate.recv() => Ok(()),
+            interrupted = tokio::signal::ctrl_c() => interrupted.map(|()| StopSignal::Interrupt),
+            _ = self.terminate.recv() => Ok(StopSignal::Terminate),
         }
     }
 
     #[cfg(not(unix))]
-    async fn requested(self) -> std::io::Result<()> {
-        tokio::signal::ctrl_c().await
+    async fn requested(self) -> std::io::Result<StopSignal> {
+        tokio::signal::ctrl_c()
+            .await
+            .map(|()| StopSignal::Interrupt)
+    }
+}
+
+/// One of [`StopSignals`].
+enum StopSignal {
+    /// SIGINT, or Ctrl-C on Windows.
+    Interrupt,
+    /// SIGTERM.
+    #[cfg(unix)]
+    Terminate,
+}
+
+impl StopSignal {
+    /// The exit code of a command this ended, as a shell reports one: 128 and the signal's number.
+    fn exit_code(&self) -> u8 {
+        match self {
+            Self::Interrupt => 130,
+            #[cfg(unix)]
+            Self::Terminate => 143,
+        }
     }
 }
 
