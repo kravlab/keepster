@@ -51,6 +51,27 @@ async fn a_named_release_that_does_not_exist_is_said_so_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_named_release_under_a_root_that_does_not_exist_is_not_said_to_be_missing() {
+    let sandbox = Sandbox::new();
+    let installation = Installation::new(&sandbox);
+    let root = sandbox.scratch("nothing-here").join("no-such-folder");
+    let releases = format!("file://{}", root.display());
+
+    expect_unchanged_with(
+        &sandbox,
+        &installation,
+        &releases,
+        &["--version", "98.0.0"],
+        1,
+        &[
+            &format!("keepster: could not fetch {releases}/download/v98.0.0/SHA256SUMS: "),
+            "; nothing was changed\n",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn naming_the_installed_version_says_so_and_fetches_nothing() {
     // With nothing published, anything fetched would be what is complained about.
     let sandbox = Sandbox::new();
@@ -71,6 +92,24 @@ async fn naming_the_installed_version_says_so_and_fetches_nothing() {
         text(&run.stdout),
         format!("Keepster {INSTALLED} is already installed; nothing was changed\n")
     );
+}
+
+#[tokio::test]
+async fn the_installed_version_with_other_build_metadata_is_looked_up() {
+    let sandbox = Sandbox::new();
+    let installation = Installation::new(&sandbox);
+    let releases = release(&sandbox, INSTALLED, &NEW);
+    let typed = format!("{INSTALLED}+typo");
+
+    expect_unchanged_with(
+        &sandbox,
+        &installation,
+        &releases,
+        &["--version", &typed],
+        4,
+        &[&format!("keepster: there is no release {typed}: ")],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -119,11 +158,22 @@ fn older_warning() -> String {
     )
 }
 
+/// Publish the release `0.0.1`, and after it a latest one holding other contents, so that only the
+/// older one's own folder leads to it, and return the releases' URL.
+fn older_release(sandbox: &Sandbox) -> String {
+    release(sandbox, "0.0.1", &NEW);
+    release(
+        sandbox,
+        "99.0.0",
+        &[("keepster", "the latest"), ("keepster-tray", "the latest")],
+    )
+}
+
 #[tokio::test]
 async fn an_older_release_without_consent_is_warned_of_and_refused() {
     let sandbox = Sandbox::new();
     let installation = Installation::new(&sandbox);
-    let releases = release(&sandbox, "0.0.1", &NEW);
+    let releases = older_release(&sandbox);
 
     let run = expect_unchanged_with(
         &sandbox,
@@ -148,7 +198,7 @@ async fn an_older_release_without_consent_is_warned_of_and_refused() {
 async fn an_older_release_with_consent_is_warned_of_and_installed() {
     let sandbox = Sandbox::new();
     let installation = Installation::new(&sandbox);
-    let releases = release(&sandbox, "0.0.1", &NEW);
+    let releases = older_release(&sandbox);
 
     let run = installation
         .update_with(&sandbox, &releases, &["--version", "0.0.1", "--yes"])

@@ -2,7 +2,6 @@
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,11 +64,6 @@ impl Releases {
             url: url.trim_end_matches('/').to_owned(),
             source,
         })
-    }
-
-    /// `file`, a path within the releases' layout, opened for reading.
-    pub(super) fn open(&self, file: &str) -> Result<Box<dyn Read>, String> {
-        self.find(file).map_err(|unfetched| unfetched.why)
     }
 
     /// What a person is told when `file`, a path within the releases' layout, could not be fetched,
@@ -147,6 +141,7 @@ fn local_folder(rest: &str, windows: bool) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::io::Read;
     use std::path::Path;
 
     use super::*;
@@ -272,7 +267,11 @@ pub(super) mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         // Nothing listens on the discard port, and an empty folder holds nothing.
         for root in [file_url(folder.path()), "https://127.0.0.1:9/r".to_owned()] {
-            let refused = named(&root).open("latest/x").err().expect("unreachable");
+            let refused = named(&root)
+                .open("latest/x")
+                .err()
+                .expect("unreachable")
+                .why;
 
             let why = refused.strip_prefix(&format!("could not fetch {root}"));
             let why = why.and_then(|rest| rest.split_once("latest/x: "));

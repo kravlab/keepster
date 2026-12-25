@@ -55,13 +55,41 @@ fn a_named_release_that_does_not_exist_is_refused_as_not_found() {
         .expect_err("no such release");
 
     assert_eq!(refused.code, exit::NOT_FOUND, "{}", refused.why);
-    assert!(refused.unchanged, "{}", refused.why);
+    assert!(refused.say_unchanged, "{}", refused.why);
     assert!(
         refused.why.starts_with("there is no release 98.0.0: "),
         "{}",
         refused.why
     );
     assert_eq!(fixture.contents(), before);
+}
+
+#[test]
+fn the_installed_version_with_other_build_metadata_is_looked_up() {
+    let fixture = Fixture::new();
+    fixture.publish(INSTALLED);
+    let typed = format!("{INSTALLED}+typo");
+
+    let refused = fixture
+        .update_of(&Attempt::default(), &asking(&typed))
+        .expect_err("no such release");
+
+    assert_eq!(refused.code, exit::NOT_FOUND, "{}", refused.why);
+}
+
+#[test]
+fn a_release_of_the_installed_precedence_is_installed_without_consent() {
+    let fixture = Fixture::new();
+    let other = format!("{INSTALLED}+other");
+    fixture.publish(&other);
+
+    let said = fixture
+        .update_of(&Attempt::default(), &asking(&other))
+        .expect("updated");
+
+    let updated = format!("from {INSTALLED} to {other}");
+    assert!(said.contains(&updated), "{said}");
+    assert_eq!(fixture.binary("keepster"), "new");
 }
 
 #[test]
@@ -76,7 +104,7 @@ fn a_named_older_release_without_consent_is_refused() {
 
     assert_eq!(refused.code, exit::USAGE, "{}", refused.why);
     // What it says says so itself.
-    assert!(!refused.unchanged, "{}", refused.why);
+    assert!(!refused.say_unchanged, "{}", refused.why);
     assert!(
         refused.why.contains("0.0.1 is older than the installed")
             && refused.why.contains("nothing was changed")
@@ -123,31 +151,29 @@ fn a_leading_v_is_not_part_of_the_version() {
 
 #[test]
 fn a_named_release_that_lists_another_versions_archive_is_refused() {
-    let fixture = Fixture::new();
-    fixture.publish("97.0.0");
-    let download = fixture.releases.path().join("download");
-    std::fs::create_dir(download.join("v98.0.0")).expect("the release's folder");
-    std::fs::copy(
-        download.join("v97.0.0/SHA256SUMS"),
-        download.join("v98.0.0/SHA256SUMS"),
-    )
-    .expect("another release's checksums");
-    let before = fixture.contents();
+    // The second has the named version's precedence, and is another release all the same.
+    for other in ["97.0.0", "98.0.0+b1"] {
+        let fixture = Fixture::new();
+        fixture.publish(other);
+        let download = fixture.releases.path().join("download");
+        std::fs::create_dir(download.join("v98.0.0")).expect("the release's folder");
+        std::fs::copy(
+            download.join(format!("v{other}/SHA256SUMS")),
+            download.join("v98.0.0/SHA256SUMS"),
+        )
+        .expect("another release's checksums");
+        let before = fixture.contents();
 
-    let refused = fixture
-        .update_of(&Attempt::default(), &asking("98.0.0"))
-        .expect_err("another version");
+        let refused = fixture
+            .update_of(&Attempt::default(), &asking("98.0.0"))
+            .expect_err("another version");
 
-    assert_eq!(refused.code, exit::OTHER, "{}", refused.why);
-    assert!(refused.unchanged, "{}", refused.why);
-    assert!(
-        refused
-            .why
-            .starts_with("release 98.0.0 lists an archive of version 97.0.0: "),
-        "{}",
-        refused.why
-    );
-    assert_eq!(fixture.contents(), before);
+        assert_eq!(refused.code, exit::OTHER, "{}", refused.why);
+        assert!(refused.say_unchanged, "{}", refused.why);
+        let said = format!("release 98.0.0 lists an archive of version {other}: ");
+        assert!(refused.why.starts_with(&said), "{}", refused.why);
+        assert_eq!(fixture.contents(), before);
+    }
 }
 
 #[test]
@@ -171,29 +197,27 @@ fn a_named_release_with_no_build_for_the_platform_is_named_by_its_version() {
 #[test]
 fn a_named_release_that_cannot_be_reached_is_not_said_to_be_missing() {
     let fixture = Fixture::new();
-    // Nothing listens on the discard port.
-    let refused = run(
-        &Attempt::default(),
-        &fixture
-            .installation
-            .path()
-            .join(format!("keepster{EXE_SUFFIX}")),
-        Some("https://127.0.0.1:9/r".into()),
-        OS,
-        ARCH,
-        &asking("98.0.0"),
-    )
-    .expect_err("unreachable");
+    // Nothing listens on the discard port, and there is no such folder.
+    let absent = file_url(&fixture.releases.path().join("no-such-folder"));
+    for root in ["https://127.0.0.1:9/r".to_owned(), absent] {
+        let refused = run(
+            &Attempt::default(),
+            &fixture
+                .installation
+                .path()
+                .join(format!("keepster{EXE_SUFFIX}")),
+            Some(root.clone().into()),
+            OS,
+            ARCH,
+            &asking("98.0.0"),
+        )
+        .expect_err("unreachable");
 
-    assert_eq!(refused.code, exit::OTHER, "{}", refused.why);
-    assert!(refused.unchanged, "{}", refused.why);
-    assert!(
-        refused
-            .why
-            .starts_with("could not fetch https://127.0.0.1:9/r/download/v98.0.0/SHA256SUMS: "),
-        "{}",
-        refused.why
-    );
+        assert_eq!(refused.code, exit::OTHER, "{}", refused.why);
+        assert!(refused.say_unchanged, "{}", refused.why);
+        let fetched = format!("could not fetch {root}/download/v98.0.0/SHA256SUMS: ");
+        assert!(refused.why.starts_with(&fetched), "{}", refused.why);
+    }
 }
 
 #[test]
@@ -213,7 +237,7 @@ fn what_is_not_a_version_is_a_usage_error_before_anything_is_looked_at() {
         .expect_err("not a version");
 
         assert_eq!(refused.code, exit::USAGE, "{}", refused.why);
-        assert!(refused.unchanged, "{}", refused.why);
+        assert!(refused.say_unchanged, "{}", refused.why);
         assert!(
             refused
                 .why

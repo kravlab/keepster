@@ -101,7 +101,7 @@ pub(super) fn replace(
 
     Err(Failed {
         why,
-        unchanged,
+        say_unchanged: unchanged,
         code: exit::OTHER,
     })
 }

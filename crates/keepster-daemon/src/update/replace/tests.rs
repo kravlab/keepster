@@ -132,7 +132,7 @@ fn a_rename_failing_at_any_point_leaves_the_installation_as_it_was() {
 
             let case = format!("windows {windows}, rename {failing}");
             assert_eq!(installation.contents(), before, "{case}");
-            assert!(failed.unchanged, "{case}");
+            assert!(failed.say_unchanged, "{case}");
             let replaced = installation
                 .bin()
                 .join(Installation::NAMES[failing / renames]);
@@ -156,7 +156,7 @@ fn a_previous_binary_that_cannot_be_put_back_is_said_to_be_where_it_is() {
     )
     .expect_err("a rename failed");
 
-    assert!(!failed.unchanged);
+    assert!(!failed.say_unchanged);
     for name in Installation::NAMES {
         let installed = installation.bin().join(name);
         let aside = installation.bin().join(format!("{name}.old-s"));
@@ -210,7 +210,7 @@ fn off_windows_a_previous_binary_that_cannot_be_put_back_is_said_to_be_where_it_
     )
     .expect_err("a rename failed");
 
-    assert!(!failed.unchanged);
+    assert!(!failed.say_unchanged);
     let [keepster, tray] = Installation::NAMES.map(|name| installation.bin().join(name));
     let said = format!(
         "could not replace {}: refused; the previous {} is at {}, and could not be put back: refused",
@@ -290,7 +290,7 @@ fn a_copy_aside_that_fails_leaves_nothing_of_itself() {
     let left = installation.bin().join("keepster-tray.old-s");
     assert!(!left.is_symlink(), "{} is left", left.display());
     assert_eq!(installation.contents(), before);
-    assert!(failed.unchanged);
+    assert!(failed.say_unchanged);
     assert!(failed.why.contains("keepster-tray"), "{}", failed.why);
 }
 
@@ -370,6 +370,6 @@ fn a_new_binary_that_cannot_be_copied_in_leaves_the_installation_as_it_was() {
     .expect_err("nothing to copy");
 
     assert_eq!(installation.contents(), before);
-    assert!(failed.unchanged);
+    assert!(failed.say_unchanged);
     assert!(failed.why.contains("keepster-tray"), "{}", failed.why);
 }

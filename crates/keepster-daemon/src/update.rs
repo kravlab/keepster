@@ -1,9 +1,9 @@
-//! `keepster update`: bring the binaries beside the running `keepster` to the latest release (ADR 0015).
+//! `keepster update`: bring the binaries beside the running `keepster` to the latest release, or to
+//! the one `--version` names (ADR 0015).
 //!
 //! Part of the binary rather than of `keepster-cli`, which stays a thin client over the API: an Update
 //! reaches the network and writes beside the running program, which no daemon or client does.
 
-use std::cmp::Ordering;
 use std::env::consts::{ARCH, OS};
 use std::ffi::OsString;
 use std::path::Path;
@@ -16,12 +16,14 @@ use semver::Version;
 use self::installation::Installation;
 use self::interrupt::{Attempt, INTERRUPTED};
 use self::releases::{Releases, Unfetched};
+use self::sums::Listed;
 use crate::StopSignals;
 
 mod archive;
 mod download;
 mod installation;
 mod interrupt;
+mod latest;
 mod named;
 mod releases;
 mod replace;
@@ -99,7 +101,7 @@ async fn work(attempt: Arc<Attempt>, asked: UpdateArgs) -> Result<String, Failed
         // What a task that panicked had done by then is not known.
         Err(Failed {
             why: format!("the update stopped unexpectedly: {error}"),
-            unchanged: false,
+            say_unchanged: false,
             code: exit::OTHER,
         })
     })
@@ -107,7 +109,7 @@ async fn work(attempt: Arc<Attempt>, asked: UpdateArgs) -> Result<String, Failed
 
 /// What a person is told of an Update that stopped.
 fn complaint(failed: &Failed) -> String {
-    let kept = if failed.unchanged {
+    let kept = if failed.say_unchanged {
         "; nothing was changed"
     } else {
         ""
@@ -136,33 +138,13 @@ fn run(
     let releases = Releases::from_setting(setting)?;
     let installed = Version::parse(INSTALLED)
         .map_err(|error| format!("this build's version {INSTALLED} is not one: {error}"))?;
-    let wanted = match named {
-        Some(version) => match named::wanted(&releases, &version, &installed, target, asked.yes)? {
-            Some(listed) => listed,
-            None => {
-                return Ok(format!(
-                    "Keepster {version} is already installed; nothing was changed"
-                ));
-            }
-        },
-        None => {
-            let sums = download::text(&releases, "latest/download/SHA256SUMS")?;
-            let latest = sums::listed(&sums, "the latest release", target, archive::SUFFIX)?;
-            match latest.version.cmp_precedence(&installed) {
-                Ordering::Equal => {
-                    return Ok(format!("Keepster is already up to date ({INSTALLED})"));
-                }
-                // Going back is made only on the person's explicit word (ADR 0015), which a plain
-                // Update does not give.
-                Ordering::Less => {
-                    return Ok(format!(
-                        "this Keepster, {INSTALLED}, is newer than the latest release, {}; nothing was changed",
-                        latest.version
-                    ));
-                }
-                Ordering::Greater => latest,
-            }
-        }
+    let found = match named {
+        Some(version) => named::wanted(&releases, &version, &installed, target, asked.yes)?,
+        None => latest::wanted(&releases, &installed, target)?,
+    };
+    let wanted = match found {
+        Wanted::Release(listed) => listed,
+        Wanted::Nothing(said) => return Ok(said),
     };
 
     // Fetched from that version's own release, never from `latest/`, so that a release published in
@@ -194,6 +176,14 @@ fn run(
     ))
 }
 
+/// What an Update is to do, as the releases have it.
+enum Wanted {
+    /// Install this release.
+    Release(Listed),
+    /// Nothing, there being nothing to do: what to tell the person.
+    Nothing(String),
+}
+
 /// Why an Update stopped.
 #[derive(Debug)]
 struct Failed {
@@ -201,19 +191,27 @@ struct Failed {
     why: String,
     /// Whether what a person is told is to end by saying that nothing was changed: not when the
     /// installation directory is no longer as it was, nor when `why` says so itself.
-    unchanged: bool,
+    say_unchanged: bool,
     /// The exit code the command ends with.
     code: u8,
+}
+
+impl Failed {
+    /// A failure for the reason `why` that left the installation as it was, ending the command with
+    /// `code`.
+    fn with_code(why: String, code: u8) -> Self {
+        Self {
+            why,
+            say_unchanged: true,
+            code,
+        }
+    }
 }
 
 /// What fails before the installation is touched leaves it as it was.
 impl From<String> for Failed {
     fn from(why: String) -> Self {
-        Self {
-            why,
-            unchanged: true,
-            code: exit::OTHER,
-        }
+        Self::with_code(why, exit::OTHER)
     }
 }
 

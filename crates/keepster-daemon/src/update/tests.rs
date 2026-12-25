@@ -152,7 +152,7 @@ fn expect_refused(fixture: &Fixture, words: &[&str]) {
 
     let refused = fixture.update().expect_err("refused");
 
-    assert!(refused.unchanged, "{}", refused.why);
+    assert!(refused.say_unchanged, "{}", refused.why);
     for word in words {
         assert!(refused.why.contains(word), "{word}: {}", refused.why);
     }
@@ -250,7 +250,7 @@ fn a_failure_ends_by_saying_nothing_was_changed_only_when_that_is_true() {
     let refused = Failed::from("no release build".to_owned());
     let halfway = Failed {
         why: "the previous keepster is at a".to_owned(),
-        unchanged: false,
+        say_unchanged: false,
         code: exit::OTHER,
     };
 

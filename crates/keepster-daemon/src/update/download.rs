@@ -16,7 +16,7 @@ const TEXT_LIMIT: u64 = 1024 * 1024;
 pub(super) fn text(releases: &Releases, file: &str) -> Result<String, Unfetched> {
     let mut text = String::new();
     releases
-        .find(file)?
+        .open(file)?
         .take(TEXT_LIMIT)
         .read_to_string(&mut text)
         .map_err(|error| Unfetched {
@@ -37,7 +37,7 @@ pub(super) fn checked(
 ) -> Result<(), String> {
     let unfetched = |error: std::io::Error| releases.unfetched(file, error);
     let unsaved = |error: std::io::Error| format!("could not save {}: {error}", into.display());
-    let mut from = releases.open(file)?;
+    let mut from = releases.open(file).map_err(|unfetched| unfetched.why)?;
     let mut to = File::create(into).map_err(unsaved)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 64 * 1024];

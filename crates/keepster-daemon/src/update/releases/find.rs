@@ -10,18 +10,19 @@ use super::{Releases, Source};
 pub(in crate::update) struct Unfetched {
     /// What a person is told of it.
     pub(in crate::update) why: String,
-    /// Whether the releases answered that they hold no such file.
+    /// Whether the releases answered that they hold no such file: a `file://` root whose folder does
+    /// not exist answers nothing, and is out of reach.
     pub(in crate::update) missing: bool,
 }
 
 impl Releases {
     /// `file`, a path within the releases' layout, opened for reading.
-    pub(in crate::update) fn find(&self, file: &str) -> Result<Box<dyn Read>, Unfetched> {
+    pub(in crate::update) fn open(&self, file: &str) -> Result<Box<dyn Read>, Unfetched> {
         match &self.source {
             Source::Folder(folder) => match File::open(folder.join(file)) {
                 Ok(opened) => Ok(Box::new(opened)),
                 Err(error) => Err(Unfetched {
-                    missing: error.kind() == ErrorKind::NotFound,
+                    missing: error.kind() == ErrorKind::NotFound && folder.is_dir(),
                     why: self.unfetched(file, error),
                 }),
             },
