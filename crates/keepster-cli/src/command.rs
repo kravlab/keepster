@@ -22,7 +22,7 @@ pub use roots::{
     ForgetArgs, MoveArgs, PathModeArgs, PreviewArgs, PurgeArgs, ReconcileArgs, UnwatchArgs,
     WatchArgs,
 };
-pub use supervised::{InstallArgs, ServiceCommand, UninstallArgs};
+pub use supervised::{InstallArgs, ServiceCommand, UninstallArgs, UpdateArgs};
 pub use ui::{TokenCommand, UiArgs, UiCommand};
 
 /// `keepster`, the one shipped command.
@@ -134,8 +134,8 @@ pub enum Command {
     Uninstall(UninstallArgs),
 
     /// Install the latest release in place of the running `keepster` and the tray beside it, when it is
-    /// newer. Starts and restarts nothing.
-    Update,
+    /// newer, or the release `--version` names. Starts and restarts nothing.
+    Update(UpdateArgs),
 
     /// Start, stop or inspect the daemon through its service manager.
     #[command(subcommand)]

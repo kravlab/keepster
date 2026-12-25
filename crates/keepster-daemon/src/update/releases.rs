@@ -2,7 +2,6 @@
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,6 +12,10 @@ use rustls::RootCertStore;
 use rustls::pki_types::CertificateDer;
 use ureq::Agent;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
+
+mod find;
+
+pub(super) use find::Unfetched;
 
 /// The releases' root when `KEEPSTER_RELEASES_URL` does not name another, as the install scripts have it.
 const DEFAULT_ROOT: &str = "https://github.com/kravlab/keepster/releases";
@@ -66,16 +69,7 @@ impl Releases {
 
     /// `file`, a path within the releases' layout, opened for reading.
     pub(super) fn open(&self, file: &str) -> Result<Box<dyn Read>, String> {
-        match &self.source {
-            Source::Folder(folder) => match File::open(folder.join(file)) {
-                Ok(opened) => Ok(Box::new(opened)),
-                Err(error) => Err(self.unfetched(file, error)),
-            },
-            Source::Https(agent) => match agent.get(self.location(file)).call() {
-                Ok(response) => Ok(Box::new(response.into_body().into_reader())),
-                Err(error) => Err(self.unfetched(file, error)),
-            },
-        }
+        self.find(file).map_err(|unfetched| unfetched.why)
     }
 
     /// What a person is told when `file`, a path within the releases' layout, could not be fetched,

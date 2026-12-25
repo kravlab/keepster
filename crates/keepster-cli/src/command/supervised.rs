@@ -1,5 +1,5 @@
 //! The command surface of the verbs that act on the installation through the platform: `keepster
-//! install`, `keepster uninstall` and `keepster service`.
+//! install`, `keepster uninstall`, `keepster update` and `keepster service`.
 
 use clap::{Args, Subcommand};
 
@@ -34,6 +34,19 @@ pub struct InstallArgs {
     /// coverage stops.
     #[arg(long)]
     pub no_tray: bool,
+}
+
+/// Options of `keepster update`.
+#[derive(Debug, Clone, Default, Args)]
+pub struct UpdateArgs {
+    /// Install the release of this version, such as `0.2.0`, instead of the latest.
+    #[arg(long, value_name = "VERSION")]
+    pub version: Option<String>,
+
+    /// Consent to going back to an older release that `--version` names: history written in a newer
+    /// store or Segment format stays unreadable to it.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 /// Options of `keepster uninstall`. No install or uninstall path erases anything on its own (ticket 68):

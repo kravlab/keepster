@@ -1,7 +1,7 @@
 //! What `keepster update` is run on: an installation in a sandbox, and releases faked in a folder of
 //! GitHub's layout.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -60,7 +60,19 @@ impl Installation {
 
     /// Run the installed `keepster update` against the releases at `releases`.
     pub(super) async fn update(&self, sandbox: &Sandbox, releases: &str) -> Output {
+        self.update_with(sandbox, releases, &[]).await
+    }
+
+    /// Run the installed `keepster update` with the further arguments `args` against the releases at
+    /// `releases`.
+    pub(super) async fn update_with(
+        &self,
+        sandbox: &Sandbox,
+        releases: &str,
+        args: &[&str],
+    ) -> Output {
         self.command(sandbox, releases)
+            .args(args)
             .output()
             .await
             .expect("keepster update runs")
@@ -86,6 +98,27 @@ impl Installation {
             .mode();
         mode & 0o111 == 0o111
     }
+}
+
+/// Expect the file `name` of `contents`, an installation's files, to hold `expected`. A failure names
+/// the file and never prints what it holds: the installed binary is hundreds of megabytes.
+pub(super) fn assert_holds(contents: &BTreeMap<String, Vec<u8>>, name: &str, expected: &str) {
+    assert!(contents[name] == expected.as_bytes(), "{name} differs");
+}
+
+/// Expect `found` to be the files `expected` is, each holding the same. A failure names the files that
+/// differ and `said`, and never prints what they hold, as [`assert_holds`] does not.
+pub(super) fn assert_same_files(
+    found: &BTreeMap<String, Vec<u8>>,
+    expected: &BTreeMap<String, Vec<u8>>,
+    said: &str,
+) {
+    let differing: BTreeSet<&String> = found
+        .keys()
+        .chain(expected.keys())
+        .filter(|name| found.get(*name) != expected.get(*name))
+        .collect();
+    assert!(differing.is_empty(), "{differing:?} differ: {said}");
 }
 
 /// The releases folder of `sandbox`, and the `SHA256SUMS` of its latest release.

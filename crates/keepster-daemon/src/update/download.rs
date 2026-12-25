@@ -7,19 +7,22 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::releases::Releases;
+use super::releases::{Releases, Unfetched};
 
 /// How much of a `SHA256SUMS` is read: a release lists a handful of files.
 const TEXT_LIMIT: u64 = 1024 * 1024;
 
 /// The releases' `file` as text.
-pub(super) fn text(releases: &Releases, file: &str) -> Result<String, String> {
+pub(super) fn text(releases: &Releases, file: &str) -> Result<String, Unfetched> {
     let mut text = String::new();
     releases
-        .open(file)?
+        .find(file)?
         .take(TEXT_LIMIT)
         .read_to_string(&mut text)
-        .map_err(|error| releases.unfetched(file, error))?;
+        .map_err(|error| Unfetched {
+            why: releases.unfetched(file, error),
+            missing: false,
+        })?;
 
     Ok(text)
 }

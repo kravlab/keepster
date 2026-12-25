@@ -9,15 +9,18 @@
 #![cfg(unix)]
 
 mod fixture;
+mod named;
 
 use std::os::unix::fs::PermissionsExt;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 
 use crate::cli_lifecycle::{PATIENCE, Sandbox, eventually, signal};
 #[cfg(target_os = "linux")]
 use crate::cli_service::installed_unit;
 use crate::cli_service::text;
-use fixture::{Installation, NEW, hold_archive, latest_sums, release};
+use fixture::{
+    Installation, NEW, assert_holds, assert_same_files, hold_archive, latest_sums, release,
+};
 
 /// This build's version: what the installation under test is.
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
@@ -33,7 +36,7 @@ async fn a_newer_release_replaces_both_binaries_and_says_from_which_to_which() {
     assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
     let contents = installation.contents();
     for (binary, content) in NEW {
-        assert_eq!(contents[binary], content.as_bytes(), "{binary}");
+        assert_holds(&contents, binary, content);
         assert!(installation.is_executable(binary), "{binary}");
     }
     let stdout = text(&run.stdout);
@@ -52,16 +55,31 @@ async fn expect_unchanged(
     code: i32,
     words: &[&str],
 ) {
+    expect_unchanged_with(sandbox, installation, releases, &[], code, words).await;
+}
+
+/// Run `keepster update` with the further arguments `args`, expect what [`expect_unchanged`] does, and
+/// return what it wrote.
+async fn expect_unchanged_with(
+    sandbox: &Sandbox,
+    installation: &Installation,
+    releases: &str,
+    args: &[&str],
+    code: i32,
+    words: &[&str],
+) -> Output {
     let before = installation.contents();
 
-    let run = installation.update(sandbox, releases).await;
+    let run = installation.update_with(sandbox, releases, args).await;
 
     let said = format!("{}{}", text(&run.stdout), text(&run.stderr));
     assert_eq!(run.status.code(), Some(code), "{said}");
     for word in words {
         assert!(said.contains(word), "{word}: {said}");
     }
-    assert_eq!(installation.contents(), before, "{said}");
+    assert_same_files(&installation.contents(), &before, &said);
+
+    run
 }
 
 #[tokio::test]
@@ -214,7 +232,7 @@ async fn expect_interrupted(sent: &str, code: i32) {
         stderr,
         "keepster: the update was interrupted; nothing was changed\n"
     );
-    assert_eq!(installation.contents(), before);
+    assert_same_files(&installation.contents(), &before, &stderr);
     assert!(is_empty(), "the temporary directory is left");
 }
 
@@ -239,7 +257,7 @@ async fn a_tray_that_was_never_installed_is_not_added() {
 
     assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
     let contents = installation.contents();
-    assert_eq!(contents["keepster"], NEW[0].1.as_bytes());
+    assert_holds(&contents, "keepster", NEW[0].1);
     assert!(!contents.contains_key("keepster-tray"));
 }
 

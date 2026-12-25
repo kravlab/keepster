@@ -11,6 +11,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use keepster_cli::exit;
+
 use super::Failed;
 
 #[cfg(test)]
@@ -97,7 +99,11 @@ pub(super) fn replace(
     }
     remove(&staged);
 
-    Err(Failed { why, unchanged })
+    Err(Failed {
+        why,
+        unchanged,
+        code: exit::OTHER,
+    })
 }
 
 /// Keep what is at `installed` at `aside` too, leaving it where it is: by a hard link made with `link`,

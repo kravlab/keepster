@@ -37,7 +37,7 @@ pub use command::{
     ForgetArgs, GrepArgs, InstallArgs, JobArgs, LogArgs, LogLevelArgs, MaintainArgs, MoveArgs,
     MuteArgs, PinArgs, PinsArgs, PreviewArgs, PurgeArgs, ReconcileArgs, ResolutionArgs,
     RestoreArgs, ServiceCommand, SnapshotArgs, StatusArgs, TokenCommand, UiArgs, UiCommand,
-    UninstallArgs, UnpinArgs, UnwatchArgs, WatchArgs,
+    UninstallArgs, UnpinArgs, UnwatchArgs, UpdateArgs, WatchArgs,
 };
 pub use config::config;
 pub use diff::diff;

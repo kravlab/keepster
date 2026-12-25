@@ -98,3 +98,87 @@ Known warning, older than this work: Cargo reports the workspace dependency `kee
 - Reviewed commit: `c362437e3d02c759cd554b29f60f76f1781745b9`
 - Fix decision: all 13 confirmed findings fixed, none rejected
 - Fix commits: `38be0fbcec725d8fbd91536841991913ff941784`
+
+# Handoff: `keepster update --version` and going back (issue #51)
+
+- **Branch**: `feat/updating-keepster`
+- **Fixed point**: `037a1de22923c83ed4c05c5c2ffb11e99f55b56b`
+- **Spec**: issue #48; decisions: ADR 0015 and ADR 0010
+- **Ticket**: issue #51. Not part of it: #52 (restart, confirmation, rollback, clearing the copies moved
+  aside), #53 (README and fuller help)
+
+## Where things are
+
+- `crates/keepster-daemon/src/update/named.rs`: what is particular to a named release: reading the version
+  typed, the warning and the consent, the release's own `SHA256SUMS`.
+- `crates/keepster-daemon/src/update/releases/find.rs`: opening a releases' file, telling one that is missing
+  from one that could not be reached.
+- `crates/keepster-daemon/src/update.rs`: `run` chooses the named release or the latest; the rest of the path
+  is shared. `Failed` now carries the exit code.
+- `crates/keepster-cli/src/command/supervised.rs`: `UpdateArgs`.
+- Tests: `tests/daemon/cli_update/named.rs` with the real binary, `src/update/tests/named.rs` for every
+  platform.
+
+## Behaviour
+
+| `--version` names | Result | Exit |
+|---|---|---|
+| a newer release | installed from `download/v<version>/` | 0 |
+| a release that does not exist | "there is no release …", with the URL and the reason | 4 |
+| any release, with the releases out of reach | "could not fetch …", not said to be missing | 1 |
+| the installed version | "already installed", nothing fetched | 0 |
+| an older release, no `--yes` | format warning and refusal | 2 |
+| an older release, with `--yes` | format warning on standard error, then installed | 0 |
+| something that is not a version | refused before anything is looked at | 2 |
+
+## Decisions beyond the ticket
+
+Approved with the plan:
+
+- Exit 4 and 2 instead of the 1 every refusal of #50 has: they are the CLI's codes for "does not exist" and,
+  as `keepster uninstall` has it, for a missing consent.
+- Whether an older release exists is found out before consent is asked for.
+- One leading `v` is accepted.
+- A release whose `SHA256SUMS` lists another version's archive is refused.
+- `--yes` where none is needed does nothing, and there is no interactive question. A plain
+  `keepster update` never goes back, with or without `--yes`.
+
+Made on the way:
+
+- `keepster-cli` has no `semver`, so `--version` is a string there and is parsed in `keepster-daemon`.
+- `Failed::unchanged` now means "end by saying that nothing was changed". It is false for a missing consent,
+  whose shared text (`consent::refusal`) says so itself.
+- The `cli_update` tests no longer compare files with `assert_eq!`: a failure printed every byte of two debug
+  binaries and stalled the run. `assert_same_files` and `assert_holds` name the files that differ instead.
+
+## Risks, and what to check
+
+- The versions are compared by precedence, so a release `1.2.3` listing `keepster-1.2.3+build-…` is not
+  refused as another version, and its archive is then looked for under `download/v1.2.3+build/`.
+- The answer 404 over HTTPS has no automated test. It was seen once against the real releases (below).
+- The warning is printed inside `named::wanted`, so the unit tests do not see it; the Sandbox tests do.
+- A named release's archive was not fetched over HTTPS.
+
+## Checks
+
+| Check | Changed input | Result |
+|---|---|---|
+| `cargo fmt --all -- --check` | Rust sources | clean |
+| both `cargo clippy … -D warnings` of the merge gate | Rust sources | clean |
+| tests of `keepster-cli` and `keepster-daemon`, all features | Rust sources | 580 passed, 4 failed as root |
+| the same 4 and all of `cli_update`, unprivileged | the same | passed |
+| `printed_skips` of `keepster-testkit` | test sources | 7 passed |
+| `cargo +1.87 check --workspace --all-features --locked` | Rust sources | passed |
+| `keepster update --version 98.0.0` once, from a copy, against the real releases | the command | "there is no release 98.0.0 … http status: 404", exit 4, nothing changed |
+
+The four failures as root are the ones named for #50 above. Each new test was seen failing first, or under a
+temporary mutation where the behaviour was already there; no mutation is left.
+
+Left out: `cargo deny` and the `cargo tree` check, as no manifest and no lock file changed; the other tests of
+the other crates and the web UI's checks, whose sources did not change. Windows and macOS were not built here.
+
+Known warning, older than this work: the unused workspace dependency `keepster-tray` (issue #54).
+
+## Suggested skills
+
+The same as for #50 above.

@@ -12,6 +12,8 @@ use tempfile::TempDir;
 use super::releases::tests::file_url;
 use super::*;
 
+mod named;
+
 /// This build's version: what the installation is.
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 
@@ -58,6 +60,12 @@ impl Fixture {
 
     /// Update the installation from the releases folder, as the Update `attempt` is.
     fn update_as(&self, attempt: &Attempt) -> Result<String, Failed> {
+        self.update_of(attempt, &UpdateArgs::default())
+    }
+
+    /// Update the installation from the releases folder, as the Update `attempt` is, `asked` being
+    /// what was typed.
+    fn update_of(&self, attempt: &Attempt, asked: &UpdateArgs) -> Result<String, Failed> {
         run(
             attempt,
             &self
@@ -67,6 +75,7 @@ impl Fixture {
             Some(file_url(self.releases.path()).into()),
             OS,
             ARCH,
+            asked,
         )
     }
 
@@ -190,6 +199,7 @@ fn a_platform_with_no_release_is_refused_before_anything_is_fetched() {
         Some(file_url(fixture.releases.path()).into()),
         "freebsd",
         ARCH,
+        &UpdateArgs::default(),
     )
     .expect_err("no release");
 
@@ -241,6 +251,7 @@ fn a_failure_ends_by_saying_nothing_was_changed_only_when_that_is_true() {
     let halfway = Failed {
         why: "the previous keepster is at a".to_owned(),
         unchanged: false,
+        code: exit::OTHER,
     };
 
     assert_eq!(
