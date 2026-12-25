@@ -17,7 +17,7 @@ pub(crate) fn text(bytes: &[u8]) -> String {
 /// What a person would have after `keepster install` on Linux, as files: the unit, and the link
 /// enabling it.
 #[cfg(target_os = "linux")]
-fn installed_unit(sandbox: &Sandbox) {
+pub(crate) fn installed_unit(sandbox: &Sandbox) {
     let units = sandbox.unit_dir();
     std::fs::create_dir_all(units.join("default.target.wants")).expect("the unit directories");
     let unit = units.join("keepster.service");
@@ -418,20 +418,11 @@ mod tray_replacement {
     use keepster_service::{Pid, PidLockHolder, TRAY_PID_FILE, pid_lock_holder};
 
     use super::text;
-    use crate::cli_lifecycle::{Sandbox, eventually};
-    use crate::jobs::{install_script, wait_until_runnable};
+    use crate::cli_lifecycle::{Sandbox, eventually, install_copy};
+    use crate::jobs::install_script;
 
     /// The stand-in for `keepster-tray`, which takes the tray's lock as the tray does.
     const STAND_IN_TRAY: &str = env!("CARGO_BIN_EXE_keepster-stand-in-tray");
-
-    /// Put a copy of the executable `from` at `to`, by a rename so that nothing runs a half-written
-    /// file, and wait until it can be run.
-    fn install_copy(from: &Path, to: &Path) {
-        let copied = to.with_extension("new");
-        std::fs::copy(from, &copied).expect("a copy");
-        std::fs::rename(&copied, to).expect("in place");
-        wait_until_runnable(to);
-    }
 
     /// `keepster` as installed into the sandbox, and the `PATH` it runs with.
     struct Installation {

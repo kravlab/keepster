@@ -60,6 +60,26 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "json", "registry"] }
 utoipa = { version = "5.5.0", default-features = false, features = ["macros"] }
 utoipa-axum = "0.2.0"
+# `keepster update` (ADR 0015): run by the CLI in this binary, never by the daemon, which fetches nothing.
+# rustls runs on ring, so no aws-lc-rs enters the graph, and trusts the machine's own root certificates:
+# a bundled set of roots carries a licence `deny.toml` does not allow.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+# The release's version against this build's, and its archive against its `SHA256SUMS` line.
+semver = "1.0.28"
+sha2 = "0.11.0"
+# The download and what is unpacked from it, outside the installation directory until they are checked.
+tempfile = "3.27.0"
+# The release archives: `.tar.xz` everywhere but Windows, whose `.zip` is below. All are compiled into
+# the tests, so both readers are tested on every platform.
+tar = { version = "0.4.47", default-features = false }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
+
+# 7.3 rather than the newest: 9 needs a newer Rust than the workspace's floor. `deflate` alone would
+# bring Zopfli, whose licence `deny.toml` does not allow.
+[target.'cfg(windows)'.dependencies]
+zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib"] }
 
 [build-dependencies]
 vergen-gitcl = { version = "1.0.8", features = ["build"] }
@@ -68,7 +88,11 @@ vergen-gitcl = { version = "1.0.8", features = ["build"] }
 keepster-api.workspace = true
 keepster-path = { workspace = true, features = ["test-util"] }
 keepster-testkit.workspace = true
+# The tests build the release archives `keepster update` reads, which takes the xz encoder and, on every
+# platform, zip.
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "encoder"] }
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 serde_json = "1.0.151"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["io-util", "process"] }
+zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib"] }

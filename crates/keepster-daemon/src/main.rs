@@ -13,6 +13,7 @@ use keepster_daemon::DaemonConfig;
 mod diagnose;
 mod erasing;
 mod supervised;
+mod update;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -39,6 +40,7 @@ async fn main() -> ExitCode {
             Command::Daemon
             | Command::Install(_)
             | Command::Uninstall(_)
+            | Command::Update
             | Command::Service(_)
             | Command::Diagnose(_) => {}
             Command::Status(_) => {
@@ -102,6 +104,7 @@ async fn main() -> ExitCode {
         Command::Ui(args) => keepster_cli::ui(args, &control_path).await,
         Command::Install(args) => supervised::install(args, &control_path).await,
         Command::Uninstall(args) => supervised::uninstall(args, &control_path).await,
+        Command::Update => update::update().await,
         Command::Service(command) => supervised::service(command, &control_path).await,
         Command::LogLevel(args) => keepster_cli::log_level(args, &control_path).await,
         Command::Mute(args) => keepster_cli::mute(args, &control_path).await,

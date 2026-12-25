@@ -13,6 +13,8 @@ use keepster_cli::DaemonClient;
 use serde_json::Value;
 use tempfile::TempDir;
 
+use crate::jobs::wait_until_runnable;
+
 const KEEPSTER: &str = env!("CARGO_BIN_EXE_keepster");
 
 /// Long enough for a loaded CI runner; each wait ends as soon as what it waits for happens.
@@ -199,6 +201,15 @@ pub(crate) fn signal(pid: u32, signal: &str) {
         .status()
         .expect("kill runs");
     assert!(sent.success(), "kill -{signal} {pid}");
+}
+
+/// Put a copy of the executable `from` at `to`, by a rename so that nothing runs a half-written
+/// file, and wait until it can be run.
+pub(crate) fn install_copy(from: &Path, to: &Path) {
+    let copied = to.with_extension("new");
+    std::fs::copy(from, &copied).expect("a copy");
+    std::fs::rename(&copied, to).expect("in place");
+    wait_until_runnable(to);
 }
 
 async fn register(sandbox: &Sandbox, project: &Path) -> String {
