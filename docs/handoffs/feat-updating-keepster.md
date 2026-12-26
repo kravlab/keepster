@@ -289,3 +289,10 @@ Known warning, older than this work: the unused workspace dependency `keepster-t
 ## Suggested skills
 
 The same as for #50 above.
+
+## Review
+- Branch: `feat/updating-keepster`
+- Fixed point: `68572f481eb69e0964e873a71d0e6c86b92e113c`
+- Reviewed commit: `cd22126d775fe14456a19bf2708ac6400d7c547b`
+- Fix decision: all 13 confirmed findings fixed, none rejected
+- Fix commits: `6a06b913671d14f56deea950030f12319e46d3d6`
