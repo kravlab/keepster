@@ -24,6 +24,10 @@ async fn main() -> ExitCode {
         .clone()
         .or_else(keepster_service::default_control_path)
     else {
+        // An Update reaches a daemon only to confirm one it restarted, and says itself when it cannot.
+        if let Command::Update(args) = &cli.command {
+            return ExitCode::from(update::update(args, None).await);
+        }
         eprintln!(
             "keepster: this platform has no per-user runtime directory; pass --control-path <PATH>"
         );
@@ -104,7 +108,7 @@ async fn main() -> ExitCode {
         Command::Ui(args) => keepster_cli::ui(args, &control_path).await,
         Command::Install(args) => supervised::install(args, &control_path).await,
         Command::Uninstall(args) => supervised::uninstall(args, &control_path).await,
-        Command::Update(args) => update::update(args).await,
+        Command::Update(args) => update::update(args, Some(&control_path)).await,
         Command::Service(command) => supervised::service(command, &control_path).await,
         Command::LogLevel(args) => keepster_cli::log_level(args, &control_path).await,
         Command::Mute(args) => keepster_cli::mute(args, &control_path).await,

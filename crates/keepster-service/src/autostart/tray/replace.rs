@@ -1,14 +1,15 @@
 //! Replacing a running tray (issue 49): the tray holding the tray's lock is ended before the one beside
 //! the new `keepster` is started, which would otherwise find the lock held and leave at once. `keepster
-//! install` does this, and `keepster update` will too (ADR 0015).
+//! install` does this, and so does `keepster update` (ADR 0015).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::{Pid, PidLockHolder};
 
-/// How long a running tray asked to end has to release its lock before `keepster install` gives up on
-/// replacing it: the tray leaves at once when asked, so this is room for a loaded machine, not for work.
+/// How long a running tray asked to end has to release its lock before `keepster install` or `keepster
+/// update` gives up on replacing it: the tray leaves at once when asked, so this is room for a loaded
+/// machine, not for work.
 pub const END_PATIENCE: Duration = Duration::from_secs(5);
 
 /// How often the lock is looked at while waiting for it.

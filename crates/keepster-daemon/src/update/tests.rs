@@ -17,6 +17,14 @@ mod named;
 /// This build's version: what the installation is.
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 
+/// A daemon that is neither started nor restarted.
+fn unsupervised() -> Daemon {
+    Daemon::Unsupervised {
+        why: "it is a test".to_owned(),
+        control_path: None,
+    }
+}
+
 /// An installation of the old binaries, and a releases folder with nothing published in it.
 struct Fixture {
     installation: TempDir,
@@ -64,7 +72,7 @@ impl Fixture {
     }
 
     /// Update the installation from the releases folder, as the Update `attempt` is, `asked` being
-    /// what was typed.
+    /// what was typed, and return what is said of the binaries. Nothing is restarted.
     fn update_of(&self, attempt: &Attempt, asked: &UpdateArgs) -> Result<String, Failed> {
         run(
             attempt,
@@ -76,7 +84,12 @@ impl Fixture {
             OS,
             ARCH,
             asked,
+            Ok(unsupervised()),
         )
+        .map(|outcome| match outcome {
+            Outcome::Nothing(said) => said,
+            Outcome::Swapped(swapped) => swapped.said(),
+        })
     }
 
     /// Every file of the installation directory, and what it holds.
@@ -111,7 +124,6 @@ fn a_newer_release_replaces_both_binaries_and_says_from_which_to_which() {
         said.contains(&format!("from {INSTALLED} to 99.0.0")),
         "{said}"
     );
-    assert!(said.contains("nothing was started or restarted"), "{said}");
 }
 
 #[test]
@@ -200,6 +212,7 @@ fn a_platform_with_no_release_is_refused_before_anything_is_fetched() {
         "freebsd",
         ARCH,
         &UpdateArgs::default(),
+        Ok(unsupervised()),
     )
     .expect_err("no release");
 

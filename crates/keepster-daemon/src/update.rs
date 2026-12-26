@@ -1,21 +1,27 @@
 //! `keepster update`: bring the binaries beside the running `keepster` to the latest release, or to
-//! the one `--version` names (ADR 0015).
+//! the one `--version` names, and have what is running run it (ADR 0015).
 //!
 //! Part of the binary rather than of `keepster-cli`, which stays a thin client over the API: an Update
 //! reaches the network and writes beside the running program, which no daemon or client does.
 
+use std::cmp::Ordering;
 use std::env::consts::{ARCH, OS};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
 
 use keepster_cli::{UpdateArgs, exit};
+use keepster_service::autostart;
 use semver::Version;
+
+pub(crate) use self::installation::clear_moved_aside;
 
 use self::installation::Installation;
 use self::interrupt::{Attempt, INTERRUPTED};
 use self::releases::{Releases, Unfetched};
+use self::replace::Replaced;
+use self::restart::{Daemon, Done};
 use self::sums::Listed;
 use crate::StopSignals;
 
@@ -27,6 +33,7 @@ mod latest;
 mod named;
 mod releases;
 mod replace;
+mod restart;
 mod sums;
 mod target;
 #[cfg(test)]
@@ -36,8 +43,9 @@ mod tests;
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 
 /// Run `keepster update` as `asked`, and return the exit code: what it did goes to standard output,
-/// why it could not to standard error.
-pub(crate) async fn update(asked: &UpdateArgs) -> u8 {
+/// why it could not to standard error. The daemon to restart is confirmed on `control_path`, which is
+/// `None` where the platform has no place for one.
+pub(crate) async fn update(asked: &UpdateArgs, control_path: Option<&Path>) -> u8 {
     let unheard = |error| format!("could not wait for a stop signal: {error}");
     let stop = match StopSignals::listen() {
         Ok(stop) => stop,
@@ -47,7 +55,11 @@ pub(crate) async fn update(asked: &UpdateArgs) -> u8 {
         }
     };
     let attempt = Arc::new(Attempt::default());
-    let mut working = pin!(work(Arc::clone(&attempt), asked.clone()));
+    let mut working = pin!(work(
+        Arc::clone(&attempt),
+        asked.clone(),
+        control_path.map(Path::to_path_buf),
+    ));
     let outcome = tokio::select! {
         // In this order: the wait takes the signals over when it is first asked, and the work begins
         // when it is, so there is no moment of the work a signal ends the process in.
@@ -69,9 +81,14 @@ pub(crate) async fn update(asked: &UpdateArgs) -> u8 {
     };
 
     match outcome {
-        Ok(said) => {
-            println!("{said}");
-            exit::SUCCESS
+        Ok(done) => {
+            println!("{}", done.said);
+            let Some(not_done) = done.not_done else {
+                return exit::SUCCESS;
+            };
+            // The Update stands; the exit code says that something of it was not done.
+            eprintln!("keepster: {not_done}");
+            exit::OTHER
         }
         Err(failed) => {
             eprintln!("{}", complaint(&failed));
@@ -81,10 +98,14 @@ pub(crate) async fn update(asked: &UpdateArgs) -> u8 {
 }
 
 /// Do the Update `attempt` is, of the installation of this program and from the releases the environment
-/// names, and return what to tell the person.
-async fn work(attempt: Arc<Attempt>, asked: UpdateArgs) -> Result<String, Failed> {
+/// names, with the daemon answering on `control_path`, and return what to tell the person.
+async fn work(
+    attempt: Arc<Attempt>,
+    asked: UpdateArgs,
+    control_path: Option<PathBuf>,
+) -> Result<Done, Failed> {
     // Blocking from end to end, so it keeps off the runtime's own threads.
-    tokio::task::spawn_blocking(move || {
+    let outcome = tokio::task::spawn_blocking(move || {
         let exe = std::env::current_exe()
             .map_err(|error| format!("this program's own path could not be read: {error}"))?;
         run(
@@ -94,6 +115,7 @@ async fn work(attempt: Arc<Attempt>, asked: UpdateArgs) -> Result<String, Failed
             OS,
             ARCH,
             &asked,
+            Daemon::of(autostart::autostart(), control_path),
         )
     })
     .await
@@ -104,7 +126,15 @@ async fn work(attempt: Arc<Attempt>, asked: UpdateArgs) -> Result<String, Failed
             say_unchanged: false,
             code: exit::OTHER,
         })
-    })
+    })?;
+
+    match outcome {
+        Outcome::Nothing(said) => Ok(Done {
+            said,
+            not_done: None,
+        }),
+        Outcome::Swapped(swapped) => restart::finish(swapped).await,
+    }
 }
 
 /// What a person is told of an Update that stopped.
@@ -118,8 +148,9 @@ fn complaint(failed: &Failed) -> String {
     format!("keepster: {}{kept}", failed.why)
 }
 
-/// Update the installation of `exe` from the releases `setting` names, for the platform `os` and
-/// `arch`, to the release `asked` names or else the latest, and return what to tell the person. It
+/// Put the release `asked` names, or else the latest, of the releases `setting` names for the platform
+/// `os` and `arch` in place of the installation of `exe`, and return what was done, with nothing
+/// restarted yet. `daemon` is what is then to be done with the daemon, or why that is not possible. It
 /// goes no further than it had come once `attempt` is interrupted.
 fn run(
     attempt: &Attempt,
@@ -128,9 +159,12 @@ fn run(
     os: &str,
     arch: &str,
     asked: &UpdateArgs,
-) -> Result<String, Failed> {
+    daemon: Result<Daemon, String>,
+) -> Result<Outcome, Failed> {
     // Before anything is looked at: what was typed is wrong wherever it was typed.
     let named = asked.version.as_deref().map(named::version).transpose()?;
+    // Before anything is fetched: an Update that could not be confirmed is not begun.
+    let daemon = daemon?;
     let target = target::release_target(os, arch)?;
     let installation = Installation::of(exe)?;
     // Before anything is fetched: a download that could not be installed is for nothing.
@@ -144,7 +178,11 @@ fn run(
     };
     let wanted = match found {
         Wanted::Release(listed) => listed,
-        Wanted::Nothing(said) => return Ok(said),
+        Wanted::Nothing(said) => {
+            // What an earlier Update could not remove, such as a file then running on Windows.
+            clear_moved_aside(exe);
+            return Ok(Outcome::Nothing(said));
+        }
     };
 
     // Fetched from that version's own release, never from `latest/`, so that a release published in
@@ -161,7 +199,7 @@ fn run(
     let suffix =
         getrandom::u64().map_err(|error| format!("no random name could be made: {error}"))?;
     attempt.begin_replacing()?;
-    replace::replace(
+    let files = replace::replace(
         &installation.replacements(&temporary),
         &format!("{suffix:016x}"),
         cfg!(windows),
@@ -169,11 +207,49 @@ fn run(
         &mut |from, to| std::fs::rename(from, to),
     )?;
 
-    Ok(format!(
-        "updated Keepster from {INSTALLED} to {}\nnothing was started or restarted; a daemon or a \
-         tray already running goes on as before",
-        wanted.version
-    ))
+    let [tray, _] = installation::binaries();
+    Ok(Outcome::Swapped(Swapped {
+        newer: wanted.version.cmp_precedence(&installed) == Ordering::Greater,
+        version: wanted.version,
+        exe: exe.to_owned(),
+        tray: installation.directory().join(tray),
+        files,
+        daemon,
+    }))
+}
+
+/// What an Update did to the installation.
+#[derive(Debug)]
+enum Outcome {
+    /// Nothing, there being nothing to do: what to tell the person.
+    Nothing(String),
+    /// The release's binaries are in place, and what is running is still the previous release.
+    Swapped(Swapped),
+}
+
+/// A release put in place, which can still be undone.
+#[derive(Debug)]
+struct Swapped {
+    /// The release's version.
+    version: Version,
+    /// Whether it is newer than the one it replaced.
+    newer: bool,
+    /// The path `keepster` was run as, which the running program can no longer be asked for: its own
+    /// file was moved aside or replaced.
+    exe: PathBuf,
+    /// Where the tray of this installation is, or would be.
+    tray: PathBuf,
+    /// The files replaced, and where the previous ones are kept.
+    files: Replaced,
+    /// What is to be done with the daemon.
+    daemon: Daemon,
+}
+
+impl Swapped {
+    /// What a person is told of the release put in place.
+    fn said(&self) -> String {
+        format!("updated Keepster from {INSTALLED} to {}", self.version)
+    }
 }
 
 /// What an Update is to do, as the releases have it.

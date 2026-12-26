@@ -7,10 +7,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 mod replace;
+mod restart;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use replace::replace_running_tray;
 pub use replace::{END_PATIENCE, TrayEnded, TrayNotEnded, end_running};
+pub use restart::restart;
 
 /// The tray's binary, beside `keepster`.
 pub const BINARY: &str = "keepster-tray";
@@ -151,16 +153,17 @@ pub struct TrayInstalled {
     pub start: TrayStart,
 }
 
-/// Whether installing the tray's autostart started the tray now.
+/// Whether installing the tray's autostart, or restarting the tray for an Update, started the tray now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayStart {
     /// The tray beside the new `keepster` was started, after any tray running before was ended.
     Started,
-    /// There is no graphical session to show it in: it starts at the next graphical login instead.
+    /// There is no graphical session to show it in, so none was started and a tray already running was
+    /// left alone: the autostart entry, where there is one, starts it at the next graphical login.
     NextLogin,
     /// A tray already running was not ended — see [`TrayNotEnded`] — so none was started: the new one
-    /// would have found the lock held and left at once. The entry is written, so the next login starts
-    /// the new one.
+    /// would have found the lock held and left at once. The autostart entry, where there is one, starts
+    /// the new one at the next login.
     NotReplaced(TrayNotEnded),
 }
 
@@ -172,8 +175,8 @@ impl From<TrayNotEnded> for TrayStart {
 }
 
 /// Start `tray` on its own, outliving the command that started it, with nothing of the terminal's.
-#[cfg(any(target_os = "linux", windows))]
-fn spawn_detached(tray: &Path) -> std::io::Result<()> {
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn spawn_detached(tray: &Path) -> Result<(), super::ServiceError> {
     use std::process::{Command, Stdio};
 
     let mut command = Command::new(tray);
@@ -195,10 +198,12 @@ fn spawn_detached(tray: &Path) -> std::io::Result<()> {
         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
 
-    command.spawn().map(drop)
+    command.spawn().map(drop).map_err(|error| {
+        super::ServiceError::new("start the tray", format!("{}: {error}", tray.display()))
+    })
 }
 
-/// `tray`, or the refusal to install an autostart entry for a tray that is not there.
+/// `tray`, or the refusal to install or start a tray that is not there.
 fn existing(tray: &Path) -> Result<(), super::ServiceError> {
     if tray.is_file() {
         return Ok(());
@@ -224,6 +229,11 @@ mod platform {
             .map(|config| config.join("autostart").join(DESKTOP_FILE))
     }
 
+    /// Whether this command runs inside a graphical session, by the displays its environment names.
+    pub(super) fn in_graphical_session() -> bool {
+        graphical_session_in(|name| std::env::var_os(name))
+    }
+
     /// Write the autostart entry, and start the tray now when there is a graphical session to show it
     /// in, ending the tray already running there first.
     pub fn install(tray: &Path) -> Result<TrayInstalled, ServiceError> {
@@ -239,11 +249,10 @@ mod platform {
             &entry,
             desktop_entry(tray).as_bytes(),
         )?;
-        let start = if graphical_session_in(|name| std::env::var_os(name)) {
+        let start = if in_graphical_session() {
             replace_running_tray(|| {
-                spawn_detached(tray).map_err(|error| {
+                spawn_detached(tray).inspect_err(|_| {
                     let _ = remove_file(&entry);
-                    ServiceError::new("start the tray", format!("{}: {error}", tray.display()))
                 })
             })?
         } else {
@@ -295,7 +304,7 @@ mod platform {
     }
 
     /// Whether this command runs inside a login at the screen, by what launchd says it manages.
-    fn in_aqua() -> bool {
+    pub(super) fn in_graphical_session() -> bool {
         std::process::Command::new("launchctl")
             .arg("managername")
             .stdin(std::process::Stdio::null())
@@ -324,7 +333,7 @@ mod platform {
             launch_agent(tray).as_bytes(),
         )?;
         let plist_text = plist.to_string_lossy().into_owned();
-        let start = if in_aqua() {
+        let start = if in_graphical_session() {
             unload_agent(LAUNCH_AGENT);
             replace_running_tray(|| {
                 load_agent(&plist_text).inspect_err(|_| {
@@ -419,12 +428,7 @@ mod platform {
         }
         // The `Run` value and the shortcut stay when a running tray is not ended: the next logon starts
         // the new one.
-        let start = replace_running_tray(|| {
-            spawn_detached(tray).map_err(|error| {
-                undo();
-                ServiceError::new("start the tray", format!("{}: {error}", tray.display()))
-            })
-        })?;
+        let start = replace_running_tray(|| spawn_detached(tray).inspect_err(|_| undo()))?;
 
         Ok(TrayInstalled {
             entry: entries(&shortcut),

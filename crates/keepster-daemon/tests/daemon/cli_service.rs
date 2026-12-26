@@ -4,11 +4,13 @@
 //! registering a unit changes the machine a test runs on.
 #![cfg(unix)]
 
+#[cfg(all(feature = "test-stand-ins", target_os = "linux"))]
+mod moved_aside;
 #[cfg(all(
     feature = "test-stand-ins",
     any(target_os = "linux", target_os = "macos")
 ))]
-mod tray_replacement;
+pub(crate) mod tray_replacement;
 
 #[cfg(target_os = "linux")]
 use std::path::Path;

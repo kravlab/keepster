@@ -210,6 +210,7 @@ fn a_named_release_that_cannot_be_reached_is_not_said_to_be_missing() {
             OS,
             ARCH,
             &asking("98.0.0"),
+            Ok(unsupervised()),
         )
         .expect_err("unreachable");
 
@@ -225,7 +226,8 @@ fn what_is_not_a_version_is_a_usage_error_before_anything_is_looked_at() {
     let fixture = Fixture::new();
 
     for typed in ["latest", "1.2", "vv98.0.0"] {
-        // Neither the platform nor the program's path would pass, had they been looked at first.
+        // Neither the platform, the program's path nor the daemon would pass, had they been looked at
+        // first.
         let refused = run(
             &Attempt::default(),
             Path::new("no-installation"),
@@ -233,6 +235,7 @@ fn what_is_not_a_version_is_a_usage_error_before_anything_is_looked_at() {
             "freebsd",
             ARCH,
             &asking(typed),
+            Err("no daemon to hear from".to_owned()),
         )
         .expect_err("not a version");
 

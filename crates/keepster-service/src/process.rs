@@ -1,5 +1,5 @@
-//! Ending another process by its pid (issue 49): how `keepster install`, and later `keepster update`,
-//! end a tray running from an older install so that the one beside the new `keepster` can take its lock.
+//! Ending another process by its pid (issue 49): how `keepster install` and `keepster update` end
+//! a tray running from an older install so that the one beside the new `keepster` can take its lock.
 
 use std::io;
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use keepster_service::autostart::tray;
 
-use super::replace::Replacement;
+use super::replace::{self, Replacement};
 
 /// The name of the CLI's binary in a release, without the platform's ending.
 const CLI: &str = "keepster";
@@ -61,20 +61,39 @@ impl Installation {
     /// says whether there is anything to update, so a run that dies between the two is done over by the
     /// next one, where the other order would have it say "up to date" and leave the old tray for good.
     pub(super) fn replacements(&self, from: &Path) -> Vec<Replacement> {
-        let [tray_name, cli_name] = binaries();
-        let installed = [
-            (tray_name, tray::beside(&self.keepster)),
-            (cli_name, self.keepster.clone()),
-        ];
-        // A binary that is not there was never installed, and is not added.
-        installed
-            .into_iter()
-            .filter(|(_, installed)| installed.is_file())
+        self.installed()
             .map(|(name, installed)| Replacement {
                 new: from.join(name),
                 installed,
             })
             .collect()
+    }
+
+    /// The installed binaries, each with the name it has in a release, in the order of [`binaries`]. One
+    /// that is not there was never installed, and is left out.
+    fn installed(&self) -> impl Iterator<Item = (String, PathBuf)> {
+        let [tray_name, cli_name] = binaries();
+
+        [
+            (tray_name, tray::beside(&self.keepster)),
+            (cli_name, self.keepster.clone()),
+        ]
+        .into_iter()
+        .filter(|(_, installed)| installed.is_file())
+    }
+}
+
+/// Remove what Updates left beside the binaries of the installation `exe` is run from: the previous
+/// releases' files kept aside, and what was staged by a run that died. Only for a binary that is itself
+/// there: otherwise what was kept aside may be all there is of it. What will not go, such as a file still
+/// running on Windows, is left for the next time.
+pub(crate) fn clear_moved_aside(exe: &Path) {
+    // One that cannot be resolved has no directory to look in.
+    let Ok(installation) = Installation::of(exe) else {
+        return;
+    };
+    for (_, installed) in installation.installed() {
+        replace::clear(&installed);
     }
 }
 
@@ -105,6 +124,82 @@ mod tests {
             .into_iter()
             .map(|replacement| replacement.installed)
             .collect()
+    }
+
+    /// The names of the files in `directory`, sorted.
+    fn names(directory: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .expect("the directory")
+            .map(|entry| entry.expect("an entry").file_name())
+            .map(|name| name.into_string().expect("UTF-8"))
+            .collect();
+        names.sort();
+
+        names
+    }
+
+    #[test]
+    fn what_updates_left_is_cleared_and_nothing_that_only_looks_like_it() {
+        let tray = format!("keepster-tray{EXE_SUFFIX}");
+        let mut kept = [
+            "keepster",
+            &tray,
+            // No suffix of an Update's, and another binary's.
+            "keepster.old-0123456789abcde",
+            "keepster.old-0123456789abcdeg",
+            "keepster.old",
+            "another.old-0123456789abcdef",
+        ];
+        kept.sort_unstable();
+        let (_directory, directory) = directory(&kept);
+        for left in [
+            "keepster.old-0123456789abcdef",
+            "keepster.old-fedcba9876543210",
+            ".keepster.new-0123456789abcdef",
+            &format!("{tray}.old-0123456789abcdef"),
+            &format!(".{tray}.new-0123456789abcdef"),
+        ] {
+            std::fs::write(directory.join(left), "left").expect("a file");
+        }
+
+        clear_moved_aside(&directory.join("keepster"));
+
+        assert_eq!(names(&directory), kept);
+    }
+
+    #[test]
+    fn the_copy_of_a_binary_that_is_not_there_is_never_cleared() {
+        let copy = format!("keepster-tray{EXE_SUFFIX}.old-0123456789abcdef");
+        let (_directory, directory) = directory(&["keepster", &copy]);
+
+        clear_moved_aside(&directory.join("keepster"));
+
+        assert_eq!(names(&directory), ["keepster", &copy]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_was_kept_aside_is_cleared_where_the_link_to_keepster_leads() {
+        let (_real, real) = directory(&["keepster", "keepster.old-0123456789abcdef"]);
+        let (_links, links) = directory(&[]);
+        let link = links.join("keepster");
+        std::os::unix::fs::symlink(real.join("keepster"), &link).expect("a link");
+
+        clear_moved_aside(&link);
+
+        assert_eq!(names(&real), ["keepster"]);
+    }
+
+    #[test]
+    fn a_copy_that_will_not_go_is_left() {
+        let (_directory, directory) = directory(&["keepster"]);
+        // A folder, which removing a file never removes.
+        let copy = directory.join("keepster.old-0123456789abcdef");
+        std::fs::create_dir(&copy).expect("a folder");
+
+        clear_moved_aside(&directory.join("keepster"));
+
+        assert!(copy.is_dir());
     }
 
     #[cfg(unix)]

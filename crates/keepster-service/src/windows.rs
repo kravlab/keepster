@@ -2,10 +2,11 @@
 //! the owner's alone, a file's hard-link names, where Git for Windows is installed (ticket 52), how
 //! this process is shown cloud placeholders (ticket 75), and how a running tray is ended (issue 49).
 //!
-//! Every `unsafe` block in the workspace that touches the Windows API lives in this crate — here, or,
-//! for which volume a path is on, in `volume/windows.rs` (ticket 56). Ticket 10 settled that shape when
-//! it needed a link count that stable Rust does not expose. The crate-wide `unsafe_code = "deny"` lint
-//! is lifted for these modules only, so each call is visible in one place and reviewable as a unit.
+//! Every `unsafe` block in the workspace that touches the Windows API lives in this crate — here and in
+//! `windows/run_key.rs`, or, for which volume a path is on, in `volume/windows.rs` (ticket 56). Ticket
+//! 10 settled that shape when it needed a link count that stable Rust does not expose. The crate-wide
+//! `unsafe_code = "deny"` lint is lifted for these modules only, so each call is visible in one place
+//! and reviewable as a unit.
 #![allow(
     unsafe_code,
     reason = "the Win32 calls below have no safe wrapper in std or tokio; they are confined to this module"
@@ -26,6 +27,9 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+mod run_key;
+pub(crate) use run_key::{RUN_KEY, delete_run_value, has_run_value, set_run_value};
 
 /// `PHCM_EXPOSE_PLACEHOLDERS` from `ntifs.h`, which `windows-sys` does not define.
 const PHCM_EXPOSE_PLACEHOLDERS: i8 = 2;
@@ -449,54 +453,6 @@ pub fn git_for_windows() -> Vec<std::path::PathBuf> {
     }
 
     found
-}
-
-/// The key under `HKCU` whose values Windows starts at the user's interactive logon (ticket 67).
-pub(crate) const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-
-/// Write `command` as the `REG_SZ` value `name` under [`RUN_KEY`], replacing one of that name.
-pub(crate) fn set_run_value(name: &str, command: &str) -> io::Result<()> {
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
-
-    let subkey = to_wide(RUN_KEY);
-    let name = to_wide(name);
-    let data = to_wide(command);
-    let bytes = u32::try_from(data.len() * 2)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the command is too long"))?;
-    // SAFETY: the key and value names are NUL-terminated, and `data` holds `bytes` bytes, its own
-    // terminating NUL included, as `REG_SZ` requires.
-    let written = unsafe {
-        RegSetKeyValueW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            name.as_ptr(),
-            REG_SZ,
-            data.as_ptr().cast(),
-            bytes,
-        )
-    };
-    if written != ERROR_SUCCESS {
-        return Err(io::Error::from_raw_os_error(written as i32));
-    }
-
-    Ok(())
-}
-
-/// Remove the value `name` under [`RUN_KEY`]; whether there was one.
-pub(crate) fn delete_run_value(name: &str) -> io::Result<bool> {
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyValueW};
-
-    let subkey = to_wide(RUN_KEY);
-    let name = to_wide(name);
-    // SAFETY: both names are NUL-terminated.
-    let deleted = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, subkey.as_ptr(), name.as_ptr()) };
-    match deleted {
-        ERROR_SUCCESS => Ok(true),
-        ERROR_FILE_NOT_FOUND => Ok(false),
-        error => Err(io::Error::from_raw_os_error(error as i32)),
-    }
 }
 
 /// Write the Start-menu shortcut at `link` that starts `tray`, carrying the AppUserModelID the tray shows

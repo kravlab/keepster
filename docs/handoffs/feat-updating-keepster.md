@@ -189,3 +189,101 @@ The same as for #50 above.
 - Reviewed commit: `c5f358d122bf67f61f6eca93f4be6dca6dfebe01`
 - Fix decision: all 10 confirmed findings fixed, none rejected
 - Fix commits: `b9d92a94cce728e16c5db9f1eaf8e4cf747405a2`
+
+# Handoff: `keepster update` restarts, confirms and rolls back (issue #52)
+
+- **Branch**: `feat/updating-keepster`
+- **Fixed point**: `68572f481eb69e0964e873a71d0e6c86b92e113c`
+- **Spec**: issue #48; decisions: ADR 0015 and ADR 0010
+- **Ticket**: issue #52. Not part of it: #53 (README and fuller help)
+
+## Where things are
+
+- `crates/keepster-daemon/src/update/restart.rs`: what follows the replacing: restart, confirmation, rollback,
+  then the tray, and what is said of each. `update.rs` hands it what was replaced.
+- `src/update/replace.rs`: putting files back and clearing the copies; `src/update/installation.rs`:
+  `clear_moved_aside`, which `keepster install` calls too (`src/supervised.rs`).
+- `src/supervised/tray.rs`: what a person is told of the tray.
+- `crates/keepster-service/src/autostart/tray/restart.rs`: which installation has a tray, and replacing it.
+  `autostart/linux.rs`: `reset-failed` before `restart`.
+- Tests: `tests/daemon/cli_update/restarting.rs` and `restarting/`, `tests/daemon/cli_service/moved_aside.rs`,
+  `src/update/restart/tests.rs`, `src/update/replace/tests/put_back.rs`, and in the changed modules.
+- Verbatim moves, as files over 500 lines may not grow (compare them as moves): Linux autostart to
+  `autostart/linux.rs`, the `Run` key functions of `windows.rs` to `windows/run_key.rs` (`has_run_value` is
+  new), and the tray messages of `supervised.rs` to `supervised/tray.rs` (`tray_updated` is new).
+
+## Problems found, and what was decided
+
+Decided by the user:
+
+- The tray is replaced only after the daemon is confirmed, so an Update that is undone leaves it alone. The
+  ticket's wording had daemon and tray both restarted. ADR 0015 is corrected to match.
+- A tray that is not replaced leaves the Update standing, with exit 1.
+- The help text of `Update` in `keepster-cli` was corrected, although that was outside the plan.
+- The test `it_starts_neither_a_daemon_nor_a_tray_even_with_autostart_installed` contradicted this ticket. The
+  new tests replace it.
+
+Found on the way:
+
+- The missing runtime directory left by #50: `update` now works without one where no daemon is to be
+  restarted, and otherwise refuses before anything is fetched, naming `--control-path`.
+- A new daemon that keeps failing can use up systemd's start limit, and the previous one would then be
+  refused: `reset-failed` comes before `restart`.
+
+## Decisions beyond the ticket
+
+Approved with the plan:
+
+- Without a graphical session a running tray is left alone, and that is said.
+- With the daemon's autostart disabled, not installed or unknown, no daemon is started or restarted; one that
+  answers is said to go on as the previous release. Exit 0.
+- Once replacing has begun, an interrupt waits for the confirmation or the rollback.
+- The copies are also cleared when Keepster is already up to date and by `keepster install`, but only beside a
+  binary that is itself there. One that will not go is ignored.
+- `store_too_new` is said only if the service manager accepted the start of the new daemon and the release is
+  newer than the one it replaced.
+
+## Risks, and what to check
+
+- `keepster update` does not check that the installed unit runs the `keepster` being updated. Run from a second
+  copy, it would restart the other installation's daemon, not see the new version, and undo itself after 20 s.
+  From reading the code; not tested.
+- Ctrl-C in a terminal also reaches a running `systemctl` child, and may cause a rollback. Not tested.
+- A run killed between the replacing and the restart leaves the next `update` saying "up to date", with the old
+  daemon still running.
+- macOS code was never compiled. There launchd starts the program its plist names, and `NotReplaced` may come
+  after the agent was unloaded.
+- Windows code was linted for its target (`keepster-service`) and never run.
+- The order of `reset-failed` before `restart` is asserted, but was not shown failing by a mutation.
+- The tests of an unwritable directory still fail as root, as named for #50.
+
+## Checks
+
+"Earlier" marks a result from earlier in the implementation, on the same code; the others were run on the
+final code.
+
+| Check | Changed input | Result |
+|---|---|---|
+| `cargo fmt --all -- --check` | Rust sources | clean |
+| clippy, workspace, all targets and features, `-D warnings` (earlier) | Rust sources | clean |
+| clippy, `keepster-daemon` without default features (earlier) | its sources | clean |
+| clippy, `keepster-service` for `x86_64-pc-windows-gnu` (earlier) | its sources | clean |
+| `cargo +1.87 check --workspace --all-features --locked` (earlier) | Rust sources | passed |
+| `daemon` tests matching `restarting`, `moved_aside`, `tray_replacement`, 3 times | those tests | 18 of 18 each |
+| `printed_skips` of `keepster-testkit` | test sources | 7 passed |
+| tests of `keepster-cli` and `keepster-service`, all features | Rust sources | 113 passed |
+| tests of `keepster-daemon`, all features, `--no-fail-fast` | Rust sources | 568 passed, 4 failed as root |
+
+The four failures as root are the ones named for #50; they were not rerun unprivileged here. The filter
+`restarting` also matches one test of `reading`. Each new test was seen failing first, or under a temporary
+mutation.
+
+Left out: `cargo deny` and the `cargo tree` check, as no manifest and no lock file changed; the tests of the
+other crates and the web UI's checks, whose sources did not change; a run of `keepster update` against the real
+releases or a real service manager. Nothing was built for macOS or run on Windows.
+
+Known warning, older than this work: the unused workspace dependency `keepster-tray` (issue #54).
+
+## Suggested skills
+
+The same as for #50 above.

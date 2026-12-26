@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+mod put_back;
+
 /// An installation of the old binaries, and the new ones outside it.
 struct Installation {
     directory: tempfile::TempDir,

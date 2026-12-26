@@ -32,8 +32,9 @@ start one. A reader who finds no "Update" in the tray menu will reasonably ask w
 - **Files are replaced before anything restarts**, with the old ones kept aside, on every platform, so the capture
   gap is the restart alone. On Windows an old file is moved aside; elsewhere it is hard-linked or copied aside and
   the new one renamed over it, so `keepster` is never missing. The files kept aside are the rollback: if the
-  daemon does not answer `/v1/version` with the new release in time, they are put back and the old daemon and tray
-  restarted.
+  daemon does not answer `/v1/version` with the new release in time, they are put back and the old daemon
+  restarted. The tray is replaced only once the daemon is confirmed, so an Update that is undone never touched
+  it.
 - **A rollback can leave Roots Unavailable.** If the new daemon started far enough to rewrite Registry records to a
   newer container version (ADR 0010), the old daemon finds them too new (`store_too_new`) until a later Update
   succeeds.

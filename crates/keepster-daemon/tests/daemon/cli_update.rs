@@ -10,13 +10,16 @@
 
 mod fixture;
 mod named;
+#[cfg(all(
+    feature = "test-stand-ins",
+    any(target_os = "linux", target_os = "macos")
+))]
+mod restarting;
 
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Output, Stdio};
 
 use crate::cli_lifecycle::{PATIENCE, Sandbox, eventually, signal};
-#[cfg(target_os = "linux")]
-use crate::cli_service::installed_unit;
 use crate::cli_service::text;
 use fixture::{
     Installation, NEW, assert_holds, assert_same_files, hold_archive, latest_sums, release,
@@ -259,34 +262,4 @@ async fn a_tray_that_was_never_installed_is_not_added() {
     let contents = installation.contents();
     assert_holds(&contents, "keepster", NEW[0].1);
     assert!(!contents.contains_key("keepster-tray"));
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn it_starts_neither_a_daemon_nor_a_tray_even_with_autostart_installed() {
-    let sandbox = Sandbox::new();
-    installed_unit(&sandbox);
-    let installation = Installation::new(&sandbox);
-    let started = sandbox.scratch("records").join("started");
-    let records = format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\n", started.display());
-    let releases = release(
-        &sandbox,
-        "99.0.0",
-        &[("keepster", &records), ("keepster-tray", &records)],
-    );
-
-    let run = installation.update(&sandbox, &releases).await;
-
-    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
-    assert!(
-        !text(&run.stderr).contains("asking the service manager"),
-        "{}",
-        text(&run.stderr)
-    );
-    assert!(!sandbox.control_path().exists(), "no daemon");
-    let tray_lock = sandbox
-        .control_path()
-        .with_file_name(keepster_service::TRAY_PID_FILE);
-    assert!(!tray_lock.exists(), "no tray");
-    assert!(!started.exists(), "neither new binary was run");
 }

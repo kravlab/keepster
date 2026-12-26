@@ -19,18 +19,18 @@ use crate::cli_lifecycle::{Sandbox, eventually, install_copy};
 use crate::jobs::install_script;
 
 /// The stand-in for `keepster-tray`, which takes the tray's lock as the tray does.
-const STAND_IN_TRAY: &str = env!("CARGO_BIN_EXE_keepster-stand-in-tray");
+pub(crate) const STAND_IN_TRAY: &str = env!("CARGO_BIN_EXE_keepster-stand-in-tray");
 
 /// `keepster` as installed into the sandbox, and the `PATH` it runs with.
-struct Installation {
-    keepster: PathBuf,
+pub(crate) struct Installation {
+    pub(crate) keepster: PathBuf,
     path: OsString,
 }
 
 impl Installation {
     /// A copy of the binary under test in the sandbox's `bin`, the stand-in tray beside it, and the
     /// platform's service manager stand-in first on `PATH`.
-    fn new(sandbox: &Sandbox) -> Self {
+    pub(crate) fn new(sandbox: &Sandbox) -> Self {
         let bin = sandbox.scratch("bin");
         let keepster = bin.join("keepster");
         install_copy(Path::new(env!("CARGO_BIN_EXE_keepster")), &keepster);
@@ -48,15 +48,21 @@ impl Installation {
         Self { keepster, path }
     }
 
-    /// Run the installed `keepster` with `args` in `sandbox`, in a graphical session, with every
-    /// tray it starts recording its start in [`tray_starts`].
-    async fn run(&self, sandbox: &Sandbox, args: &[&str]) -> std::process::Output {
-        sandbox
-            .command_of(&self.keepster, args)
+    /// The installed `keepster` with `args` in `sandbox`, in a graphical session, with every tray it
+    /// starts recording its start in [`tray_starts`], to be run.
+    pub(crate) fn command(&self, sandbox: &Sandbox, args: &[&str]) -> tokio::process::Command {
+        let mut command = sandbox.command_of(&self.keepster, args);
+        command
             .env("PATH", &self.path)
             .env("DISPLAY", ":0-sandbox")
             .env_remove("WAYLAND_DISPLAY")
-            .env("KEEPSTER_STAND_IN_STARTS", tray_starts(sandbox))
+            .env("KEEPSTER_STAND_IN_STARTS", tray_starts(sandbox));
+        command
+    }
+
+    /// Run the installed `keepster` with `args` in `sandbox`, as [`Installation::command`] has it.
+    async fn run(&self, sandbox: &Sandbox, args: &[&str]) -> std::process::Output {
+        self.command(sandbox, args)
             .output()
             .await
             .unwrap_or_else(|error| panic!("running keepster {args:?}: {error}"))
@@ -109,7 +115,7 @@ fn launchctl_calls(sandbox: &Sandbox) -> PathBuf {
 }
 
 /// The tray's lock in `sandbox`'s runtime directory.
-fn tray_lock(sandbox: &Sandbox) -> PathBuf {
+pub(crate) fn tray_lock(sandbox: &Sandbox) -> PathBuf {
     sandbox.control_path().with_file_name(TRAY_PID_FILE)
 }
 
@@ -119,7 +125,7 @@ fn tray_starts(sandbox: &Sandbox) -> PathBuf {
 }
 
 /// The pids of every stand-in tray started in `sandbox` so far, in the order they started.
-fn started(sandbox: &Sandbox) -> Vec<Pid> {
+pub(crate) fn started(sandbox: &Sandbox) -> Vec<Pid> {
     std::fs::read_to_string(tray_starts(sandbox))
         .unwrap_or_default()
         .lines()
@@ -134,7 +140,7 @@ fn started(sandbox: &Sandbox) -> Vec<Pid> {
 
 /// Start a stand-in tray from an older install — one that ignores `SIGTERM` when `ignore_term` — and
 /// wait until it holds the tray's lock under its own pid. Killed when dropped.
-async fn old_tray(sandbox: &Sandbox, ignore_term: bool) -> (tokio::process::Child, Pid) {
+pub(crate) async fn old_tray(sandbox: &Sandbox, ignore_term: bool) -> (tokio::process::Child, Pid) {
     let old = sandbox.scratch("old").join("keepster-tray");
     let lock = tray_lock(sandbox);
     install_copy(Path::new(STAND_IN_TRAY), &old);
@@ -157,7 +163,7 @@ async fn old_tray(sandbox: &Sandbox, ignore_term: bool) -> (tokio::process::Chil
 }
 
 /// The tray holding the lock other than `old`, once one does.
-async fn new_tray(lock: &Path, old: Option<Pid>) -> Detached {
+pub(crate) async fn new_tray(lock: &Path, old: Option<Pid>) -> Detached {
     eventually("a new tray to hold the lock", || async {
         match pid_lock_holder(lock) {
             PidLockHolder::Held { pid: Some(pid) } if Some(pid) != old => Some(Detached(pid)),
@@ -169,7 +175,7 @@ async fn new_tray(lock: &Path, old: Option<Pid>) -> Detached {
 
 /// A tray — or, on macOS, a daemon — the install started on its own, which no test may leave running:
 /// killed when dropped.
-struct Detached(Pid);
+pub(crate) struct Detached(pub(crate) Pid);
 
 impl Drop for Detached {
     /// Kill it outright; it is not this test's child, so whoever adopted it reaps it.
