@@ -201,8 +201,10 @@ The same as for #50 above.
 
 - `crates/keepster-daemon/src/update/restart.rs`: what follows the replacing: restart, confirmation, rollback,
   then the tray, and what is said of each. `update.rs` hands it what was replaced.
-- `src/update/replace.rs`: putting files back and clearing the copies; `src/update/installation.rs`:
-  `clear_moved_aside`, which `keepster install` calls too (`src/supervised.rs`).
+- `src/update/undo.rs`: the rollback; `src/update/replace.rs`: putting files back. Since the review,
+  `src/update/marker.rs` and `recovery.rs`: the marker of an Update, what the next run does about one that was
+  broken off, and clearing the copies, which `keepster install` does too (`src/supervised.rs`).
+- `crates/keepster-service/src/autostart/program.rs`, since the review: which program the autostart runs.
 - `src/supervised/tray.rs`: what a person is told of the tray.
 - `crates/keepster-service/src/autostart/tray/restart.rs`: which installation has a tray, and replacing it.
   `autostart/linux.rs`: `reset-failed` before `restart`.
@@ -238,22 +240,22 @@ Approved with the plan:
 - With the daemon's autostart disabled, not installed or unknown, no daemon is started or restarted; one that
   answers is said to go on as the previous release. Exit 0.
 - Once replacing has begun, an interrupt waits for the confirmation or the rollback.
-- The copies are also cleared when Keepster is already up to date and by `keepster install`, but only beside a
-  binary that is itself there. One that will not go is ignored.
+- The copies are also cleared when Keepster is already up to date and by `keepster install`, once its daemon
+  answers, but only beside a binary that is itself there and never while an Update runs or is unfinished.
 - `store_too_new` is said only if the service manager accepted the start of the new daemon and the release is
   newer than the one it replaced.
 
 ## Risks, and what to check
 
-- `keepster update` does not check that the installed unit runs the `keepster` being updated. Run from a second
-  copy, it would restart the other installation's daemon, not see the new version, and undo itself after 20 s.
-  From reading the code; not tested.
-- Ctrl-C in a terminal also reaches a running `systemctl` child, and may cause a rollback. Not tested.
-- A run killed between the replacing and the restart leaves the next `update` saying "up to date", with the old
-  daemon still running.
-- macOS code was never compiled. There launchd starts the program its plist names, and `NotReplaced` may come
-  after the agent was unloaded.
-- Windows code was linted for its target (`keepster-service`) and never run.
+Brought up to date by the fixes of the review:
+
+- Where the program an autostart runs cannot be told for sure, the daemon is taken for this installation's.
+- A file that can never be put back stops every `keepster update` with exit 1 until that is mended, or another
+  version is installed by hand.
+- On Windows, a run killed between its last two renames leaves no `keepster.exe` at its path: the copy kept
+  aside has to be renamed back by hand.
+- `keepster-service` was type-checked for macOS and linted for Windows; `keepster-daemon` was compiled for
+  neither. Nothing was run on either.
 - The order of `reset-failed` before `restart` is asserted, but was not shown failing by a mutation.
 - The tests of an unwritable directory still fail as root, as named for #50.
 

@@ -8,11 +8,15 @@ use std::path::{Path, PathBuf};
 
 mod replace;
 mod restart;
+mod start;
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", windows))]
 use replace::replace_running_tray;
 pub use replace::{END_PATIENCE, TrayEnded, TrayNotEnded, end_running};
-pub use restart::restart;
+pub use restart::{TrayRestart, restart};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use start::spawn_detached;
+pub use start::{TrayInstalled, TrayStart};
 
 /// The tray's binary, beside `keepster`.
 pub const BINARY: &str = "keepster-tray";
@@ -144,65 +148,6 @@ pub fn aqua_session(managername: &str) -> bool {
     managername.trim() == "Aqua"
 }
 
-/// What installing the tray's autostart did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrayInstalled {
-    /// What was written, for a person: the entry's file, or the registry value.
-    pub entry: String,
-    /// Whether the tray was started now, and if not, why.
-    pub start: TrayStart,
-}
-
-/// Whether installing the tray's autostart, or restarting the tray for an Update, started the tray now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayStart {
-    /// The tray beside the new `keepster` was started, after any tray running before was ended.
-    Started,
-    /// There is no graphical session to show it in, so none was started and a tray already running was
-    /// left alone: the autostart entry, where there is one, starts it at the next graphical login.
-    NextLogin,
-    /// A tray already running was not ended — see [`TrayNotEnded`] — so none was started: the new one
-    /// would have found the lock held and left at once. The autostart entry, where there is one, starts
-    /// the new one at the next login.
-    NotReplaced(TrayNotEnded),
-}
-
-impl From<TrayNotEnded> for TrayStart {
-    /// A tray that was not ended is one the new tray could not replace.
-    fn from(not_ended: TrayNotEnded) -> Self {
-        Self::NotReplaced(not_ended)
-    }
-}
-
-/// Start `tray` on its own, outliving the command that started it, with nothing of the terminal's.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn spawn_detached(tray: &Path) -> Result<(), super::ServiceError> {
-    use std::process::{Command, Stdio};
-
-    let mut command = Command::new(tray);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // A group of its own, so the hang-up that ends the shell's jobs when its terminal closes does not
-        // reach it.
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
-
-    command.spawn().map(drop).map_err(|error| {
-        super::ServiceError::new("start the tray", format!("{}: {error}", tray.display()))
-    })
-}
-
 /// `tray`, or the refusal to install or start a tray that is not there.
 fn existing(tray: &Path) -> Result<(), super::ServiceError> {
     if tray.is_file() {
@@ -290,8 +235,9 @@ mod platform {
 /// macOS: a LaunchAgent limited to the graphical session.
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::super::platform::{load_agent, unload_agent};
+    use super::super::platform::unload_agent;
     use super::super::{ServiceError, remove_file, write_file};
+    use super::replace::replace_through_agent;
     use super::*;
 
     /// Where the tray's LaunchAgent is, or would be.
@@ -315,13 +261,11 @@ mod platform {
     }
 
     /// Write the agent, and load it — which starts the tray — when there is an Aqua session to load it
-    /// in, ending the tray already running there first. Without one, launchd loads it at the next login
-    /// at the screen.
+    /// in, ending the tray already running there first. Without one, or without a per-user runtime
+    /// directory, it is not loaded here: launchd loads it at the next login at the screen.
     ///
-    /// The agent an earlier install loaded is unloaded before the lock is looked at: its tray is ended
-    /// with it, and launchd, which restarts a tray that dies other than by quitting, cannot start the old
-    /// one again while the new one waits for its lock. What then still holds the lock is a tray started
-    /// outside launchd, which is ended by its pid.
+    /// [`replace_through_agent`] does both: the agent an earlier install loaded is unloaded first, and the
+    /// one written is loaded even when the tray already running will not end.
     pub fn install(tray: &Path) -> Result<TrayInstalled, ServiceError> {
         existing(tray)?;
         let plist = entry_location().ok_or_else(|| {
@@ -334,11 +278,8 @@ mod platform {
         )?;
         let plist_text = plist.to_string_lossy().into_owned();
         let start = if in_graphical_session() {
-            unload_agent(LAUNCH_AGENT);
-            replace_running_tray(|| {
-                load_agent(&plist_text).inspect_err(|_| {
-                    let _ = remove_file(&plist);
-                })
+            replace_through_agent(&plist_text).inspect_err(|_| {
+                let _ = remove_file(&plist);
             })?
         } else {
             TrayStart::NextLogin

@@ -14,10 +14,16 @@ use tokio::process::Child;
 use super::{Installation, assert_new};
 use crate::cli_lifecycle::{Sandbox, eventually, json};
 use crate::cli_service::tray_replacement::{Detached, old_tray, started, tray_lock};
-use crate::cli_service::{installed_unit, text};
+use crate::cli_service::{installed_unit_running, text};
 use crate::cli_update::INSTALLED;
 use crate::cli_update::fixture::{NEW, assert_same_files, release};
 use crate::jobs::install_script;
+
+mod interrupted;
+mod killed;
+mod program;
+mod recovery;
+mod restarts;
 
 /// A stand-in `systemctl` whose unit is installed and runs `<bin>/keepster daemon`. What it started last
 /// is killed when this is dropped.
@@ -26,6 +32,8 @@ struct Systemctl {
     calls: PathBuf,
     /// The pid of the unit's daemon.
     pid: PathBuf,
+    /// Where the files that hold or refuse its `restart` are (see [`restarts`]).
+    records: PathBuf,
 }
 
 impl Systemctl {
@@ -33,7 +41,7 @@ impl Systemctl {
     /// unit's daemon, waits until it is gone and starts another. With `start_limit`, as systemd's of a
     /// unit that keeps failing, it does so once, and is then refused until `reset-failed`.
     fn new(sandbox: &Sandbox, installation: &Installation, start_limit: bool) -> Self {
-        installed_unit(sandbox);
+        installed_unit_running(sandbox, &installation.program.keepster);
         let records = sandbox.scratch("records");
         let calls = records.join("systemctl");
         let pid = records.join("daemon-pid");
@@ -47,6 +55,12 @@ impl Systemctl {
                  case \"$2\" in\n\
                  reset-failed) rm -f '{limited}' ;;\n\
                  restart)\n\
+                 if [ -e '{records}/hold' ]; then\n\
+                 : > '{records}/begun'\n\
+                 # Bounded, so that a test that failed leaves nothing waiting.\n\
+                 for _ in $(seq 200); do [ -e '{records}/released' ] && break; sleep 0.05; done\n\
+                 fi\n\
+                 if rm '{records}/refuse' 2>/dev/null; then echo 'It is refused.' >&2; exit 1; fi\n\
                  if [ -e '{limited}' ]; then\n\
                  echo 'Start request repeated too quickly.' >&2\n\
                  exit 1\n\
@@ -61,6 +75,7 @@ impl Systemctl {
                  echo $! > '{pid}' ;;\n\
                  esac\n\
                  exit 0\n",
+                records = records.display(),
                 calls = calls.display(),
                 pid = pid.display(),
                 limited = limited.display(),
@@ -73,7 +88,11 @@ impl Systemctl {
             ),
         );
 
-        Self { calls, pid }
+        Self {
+            calls,
+            pid,
+            records,
+        }
     }
 
     /// Start the unit's daemon as it runs before the Update, and wait until it answers.
@@ -116,9 +135,11 @@ impl Drop for Systemctl {
     }
 }
 
-/// A release's `keepster` that, run as the daemon, says so in the file `up` and goes on running.
+/// A release's `keepster` that, run as the daemon, says so in the file `up` and goes on running. Run as
+/// anything else, as to see whether it can be run at all, it does nothing.
 fn coming_up(up: &Path) -> String {
-    format!("#!/bin/sh\necho up > '{}'\nexec sleep 60\n", up.display())
+    let up = up.display();
+    format!("#!/bin/sh\n[ \"$1\" = daemon ] || exit 0\necho up > '{up}'\nexec sleep 60\n")
 }
 
 /// Once the file `up` is there, answer on the control path of `sandbox` as a daemon of `version`: what a

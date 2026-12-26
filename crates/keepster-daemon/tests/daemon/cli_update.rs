@@ -8,8 +8,15 @@
 //! Unix only, as the sandbox is.
 #![cfg(unix)]
 
-mod fixture;
+// Most of what uses it needs the stand-ins and a systemd unit.
+#[cfg_attr(
+    not(all(feature = "test-stand-ins", target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) mod broken_off;
+pub(crate) mod fixture;
 mod named;
+mod parallel;
 #[cfg(all(
     feature = "test-stand-ins",
     any(target_os = "linux", target_os = "macos")
@@ -26,7 +33,7 @@ use fixture::{
 };
 
 /// This build's version: what the installation under test is.
-const INSTALLED: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 
 #[tokio::test]
 async fn a_newer_release_replaces_both_binaries_and_says_from_which_to_which() {

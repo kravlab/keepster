@@ -156,6 +156,39 @@ pub fn pid_lock_holder(path: &Path) -> PidLockHolder {
     }
 }
 
+/// Take the lock on the file at `path`, without waiting, and return the file, which holds the lock until
+/// it is dropped. It is made when it is not there, and what it says is left as it is.
+///
+/// For a file whose holder may remove it (`keepster update`'s marker), unlike a pid file: a lock on a
+/// file that was removed between its opening and its locking keeps nobody out, so it is taken again.
+pub fn lock_file(path: &Path) -> Result<File, PidLockError> {
+    loop {
+        let file = open_locked(path)?;
+        if leads_to(path, &file)? {
+            return Ok(file);
+        }
+    }
+}
+
+/// Whether `path` still leads to the open file `file`.
+#[cfg(unix)]
+fn leads_to(path: &Path, file: &File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let opened = file.metadata()?;
+    match std::fs::metadata(path) {
+        Ok(there) => Ok((there.dev(), there.ino()) == (opened.dev(), opened.ino())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Always: Windows removes and renames no file that [`open_locked`] holds.
+#[cfg(windows)]
+fn leads_to(_path: &Path, _file: &File) -> io::Result<bool> {
+    Ok(true)
+}
+
 /// The pid a live daemon wrote, for naming it: `None` for none, or for anything that is no pid, 0
 /// among them.
 fn written_pid(path: &Path) -> Option<Pid> {

@@ -22,7 +22,7 @@ mod windows;
 pub use cloud::guard_cloud_placeholders;
 pub use pid::{
     PID_FILE, Pid, PidLock, PidLockError, PidLockHolder, RuntimeDirCleared, TRAY_PID_FILE,
-    clear_runtime_dir, lock_pid_file, pid_lock_holder,
+    clear_runtime_dir, lock_file, lock_pid_file, pid_lock_holder,
 };
 pub use process::end_process;
 pub use volume::{Volume, mount_points, volume_of};

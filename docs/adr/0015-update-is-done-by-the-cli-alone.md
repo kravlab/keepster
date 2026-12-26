@@ -26,6 +26,10 @@ start one. A reader who finds no "Update" in the tray menu will reasonably ask w
 - **The binaries replaced are those beside the running `keepster`**, whatever directory that is.
 - **The set of running parts is kept.** The daemon is restarted if its autostart is installed; the tray only if its
   autostart entry exists or it is running now. Configuration is not touched.
+- **Another installation's daemon is left alone.** An autostart that can be seen to run another `keepster` than the
+  one updated is neither started nor restarted, and the Update says so and stands. The program is read from the unit,
+  the agent or the task; where it cannot be told for sure, the daemon is taken for this installation's. systemd
+  drop-ins are not read.
 - **The running tray is ended through its lock file.** The CLI reads the pid from `tray.pid`, ends that process,
   waits for the lock to be released and starts the new tray. `keepster install` does the same, so re-running the
   install script, or installing by hand, also leaves the new tray running.
@@ -35,6 +39,15 @@ start one. A reader who finds no "Update" in the tray menu will reasonably ask w
   daemon does not answer `/v1/version` with the new release in time, they are put back and the old daemon
   restarted. The tray is replaced only once the daemon is confirmed, so an Update that is undone never touched
   it.
+- **An Update that is broken off is finished or undone by the next one.** From before the first file is touched until
+  the Update stands or is put back whole, a marker beside the binaries, `.keepster-update.json`, names both versions
+  and the files kept aside, and says whether the Update is being undone. The run holds a lock on it, so a second
+  Update is refused meanwhile, and a run that was killed leaves it unlocked. The next `keepster update` goes by it. If
+  every file was replaced, it restarts and confirms the daemon, or undoes the Update; if the Update was being undone,
+  it finishes that, with exit 1. Either way it then stops. If only some files were replaced, it puts them back and
+  goes on with the Update asked for: no daemon had come up on the new release.
+- **The files kept aside are removed only under that lock, with no unfinished Update recorded**, as they are the only
+  way back. `keepster install` removes them only once its daemon answers.
 - **A rollback can leave Roots Unavailable.** If the new daemon started far enough to rewrite Registry records to a
   newer container version (ADR 0010), the old daemon finds them too new (`store_too_new`) until a later Update
   succeeds.

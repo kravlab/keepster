@@ -1,5 +1,6 @@
 //! Autostart on Linux: a systemd user unit, driven through `systemctl --user`.
 
+use super::command::run_in_own_group;
 use super::*;
 
 /// The user's configuration directory, where systemd's user units and the XDG autostart entries
@@ -18,6 +19,12 @@ fn unit_dir() -> Option<PathBuf> {
 /// Where the unit is, or would be.
 pub fn unit_location() -> Option<PathBuf> {
     unit_dir().map(|directory| directory.join(SYSTEMD_UNIT))
+}
+
+/// The program the installed unit runs as the daemon, or `None` when there is no unit to read or
+/// [`systemd_unit_program`] cannot tell. Drop-ins of the unit are not read.
+pub fn installed_program() -> Option<PathBuf> {
+    systemd_unit_program(&std::fs::read(unit_location()?).ok()?)
 }
 
 /// Read from the files systemd itself reads, so that `status` asks no process anything: the unit,
@@ -125,13 +132,15 @@ pub fn stop() -> Result<(), ServiceError> {
 /// A unit that kept failing may have used up systemd's start limit, and `restart` would then be
 /// refused: `reset-failed` sets that counter back to zero first (systemctl(1)). It fails for a unit
 /// that is not loaded, which is no reason not to restart.
+///
+/// Both run in a process group of their own, so that a Ctrl-C does not break off a restart under way.
 pub fn restart() -> Result<(), ServiceError> {
-    let _ = run(
+    let _ = run_in_own_group(
         "clear the unit's failures",
         "systemctl",
         &["--user", "reset-failed", SYSTEMD_UNIT],
     );
-    run(
+    run_in_own_group(
         "restart the unit",
         "systemctl",
         &["--user", "restart", SYSTEMD_UNIT],

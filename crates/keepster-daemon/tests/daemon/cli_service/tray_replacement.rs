@@ -7,19 +7,21 @@
 //! The stand-in tray is built only with the `test-stand-ins` feature, which the merge gate's
 //! `--all-features` enables; without it these tests are left out.
 
+mod stand_in;
+
 use std::ffi::OsString;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
-use keepster_service::{Pid, PidLockHolder, TRAY_PID_FILE, pid_lock_holder};
+use keepster_service::{PidLockHolder, pid_lock_holder};
 
+use self::stand_in::tray_starts;
+pub(crate) use self::stand_in::{Detached, STAND_IN_TRAY, new_tray, old_tray, started, tray_lock};
+#[cfg(target_os = "linux")]
+use super::installed_unit;
 use super::text;
-use crate::cli_lifecycle::{Sandbox, eventually, install_copy};
+use crate::cli_lifecycle::{Sandbox, install_copy};
 use crate::jobs::install_script;
-
-/// The stand-in for `keepster-tray`, which takes the tray's lock as the tray does.
-pub(crate) const STAND_IN_TRAY: &str = env!("CARGO_BIN_EXE_keepster-stand-in-tray");
 
 /// `keepster` as installed into the sandbox, and the `PATH` it runs with.
 pub(crate) struct Installation {
@@ -114,78 +116,6 @@ fn launchctl_calls(sandbox: &Sandbox) -> PathBuf {
     sandbox.scratch("records").join("launchctl")
 }
 
-/// The tray's lock in `sandbox`'s runtime directory.
-pub(crate) fn tray_lock(sandbox: &Sandbox) -> PathBuf {
-    sandbox.control_path().with_file_name(TRAY_PID_FILE)
-}
-
-/// Where every stand-in tray of `sandbox` records its start.
-fn tray_starts(sandbox: &Sandbox) -> PathBuf {
-    sandbox.scratch("records").join("tray-starts")
-}
-
-/// The pids of every stand-in tray started in `sandbox` so far, in the order they started.
-pub(crate) fn started(sandbox: &Sandbox) -> Vec<Pid> {
-    std::fs::read_to_string(tray_starts(sandbox))
-        .unwrap_or_default()
-        .lines()
-        .map(|line| {
-            line.parse()
-                .ok()
-                .and_then(Pid::new)
-                .unwrap_or_else(|| panic!("a pid recorded: {line:?}"))
-        })
-        .collect()
-}
-
-/// Start a stand-in tray from an older install — one that ignores `SIGTERM` when `ignore_term` — and
-/// wait until it holds the tray's lock under its own pid. Killed when dropped.
-pub(crate) async fn old_tray(sandbox: &Sandbox, ignore_term: bool) -> (tokio::process::Child, Pid) {
-    let old = sandbox.scratch("old").join("keepster-tray");
-    let lock = tray_lock(sandbox);
-    install_copy(Path::new(STAND_IN_TRAY), &old);
-    let mut command = sandbox.command_of(&old, &[]);
-    command
-        .env("KEEPSTER_STAND_IN_STARTS", tray_starts(sandbox))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if ignore_term {
-        command.env("KEEPSTER_STAND_IN_IGNORE_TERM", "1");
-    }
-    let child = command.spawn().expect("the old tray starts");
-    let pid = Pid::new(child.id().expect("running")).expect("a child's pid");
-    eventually("the old tray to hold the lock", || async {
-        (pid_lock_holder(&lock) == PidLockHolder::Held { pid: Some(pid) }).then_some(())
-    })
-    .await;
-
-    (child, pid)
-}
-
-/// The tray holding the lock other than `old`, once one does.
-pub(crate) async fn new_tray(lock: &Path, old: Option<Pid>) -> Detached {
-    eventually("a new tray to hold the lock", || async {
-        match pid_lock_holder(lock) {
-            PidLockHolder::Held { pid: Some(pid) } if Some(pid) != old => Some(Detached(pid)),
-            _ => None,
-        }
-    })
-    .await
-}
-
-/// A tray — or, on macOS, a daemon — the install started on its own, which no test may leave running:
-/// killed when dropped.
-pub(crate) struct Detached(pub(crate) Pid);
-
-impl Drop for Detached {
-    /// Kill it outright; it is not this test's child, so whoever adopted it reaps it.
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", &self.0.to_string()])
-            .status();
-    }
-}
-
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn install_ends_the_running_tray_and_leaves_the_new_one_holding_the_lock() {
@@ -222,6 +152,37 @@ async fn with_no_tray_running_install_starts_one_as_before() {
     assert!(
         stdout.contains(&format!(
             "installed {}; the tray is running",
+            sandbox.tray_entry().display()
+        )),
+        "{stdout}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn without_a_runtime_directory_install_writes_the_entry_and_starts_no_tray() {
+    let sandbox = Sandbox::new();
+    // A unit that reads as installed, and a daemon answering where the install is told to look, so
+    // that nothing but the tray could keep the install from being done.
+    installed_unit(&sandbox);
+    let _daemon = sandbox.daemon().await;
+    let installation = Installation::new(&sandbox);
+    let control_path = sandbox.control_path();
+    let control_path = control_path.to_str().expect("UTF-8");
+    let mut install = installation.command(&sandbox, &["--control-path", control_path, "install"]);
+    install.env_remove("XDG_RUNTIME_DIR");
+
+    let run = install.output().await.expect("keepster install runs");
+
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    assert_eq!(started(&sandbox), [], "no tray was started");
+    assert!(sandbox.tray_entry().exists());
+    let stdout = text(&run.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "installed {}; whether a tray is running could not be told, for lack of a per-user \
+             runtime directory, so none was ended or started, and the tray starts at the next \
+             graphical login\n",
             sandbox.tray_entry().display()
         )),
         "{stdout}"

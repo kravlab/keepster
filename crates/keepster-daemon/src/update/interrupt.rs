@@ -38,11 +38,11 @@ enum Stage {
 
 impl Attempt {
     /// Do `step` unless the Update was interrupted. An interrupt waits for it, so what it puts down only
-    /// for a moment is gone again when the Update ends.
-    pub(super) fn uninterrupted(
+    /// for a moment is gone again when the Update ends, and files it puts back are all put back.
+    pub(super) fn uninterrupted<T, E: From<String>>(
         &self,
-        step: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+        step: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
         let _progress = self.going_on()?;
 
         step()

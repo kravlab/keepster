@@ -18,7 +18,7 @@ use super::INSTALLED;
 use super::fixture::{self, NEW, assert_holds, assert_same_files, release};
 use crate::cli_lifecycle::Sandbox;
 #[cfg(target_os = "linux")]
-use crate::cli_service::installed_unit;
+use crate::cli_service::installed_unit_running;
 use crate::cli_service::text;
 use crate::cli_service::tray_replacement::{self, started, tray_lock};
 use crate::jobs::install_script;
@@ -128,9 +128,9 @@ async fn up_to_date_it_removes_the_copies_an_earlier_update_left() {
 #[tokio::test]
 async fn with_the_service_manager_out_of_reach_the_update_is_undone() {
     let sandbox = Sandbox::new();
-    installed_unit(&sandbox);
     // Without the stand-in service manager.
     let installation = fixture::Installation::new(&sandbox);
+    installed_unit_running(&sandbox, &installation.directory.join("keepster"));
     let releases = release(&sandbox, "99.0.0", &NEW);
     let before = installation.contents();
 
@@ -175,8 +175,8 @@ async fn without_a_runtime_directory_it_works_where_no_daemon_is_to_be_restarted
 async fn without_a_runtime_directory_a_daemon_to_restart_is_refused_before_anything_is_fetched() {
     // With nothing published, anything fetched first would be what is complained about.
     let sandbox = Sandbox::new();
-    installed_unit(&sandbox);
     let installation = Installation::new(&sandbox);
+    installed_unit_running(&sandbox, &installation.program.keepster);
     let releases = format!("file://{}", sandbox.scratch("nothing-here").display());
     let before = installation.contents();
     let mut update = installation.command(&sandbox, &releases);

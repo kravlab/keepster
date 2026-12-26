@@ -182,10 +182,6 @@ pub(crate) async fn install(args: &InstallArgs, control_path: &Path) -> u8 {
         }
     }
 
-    // What an Update could not remove, such as a file then running on Windows, now that neither the
-    // previous daemon nor the previous tray need run from it.
-    update::clear_moved_aside(&exe);
-
     if let Ok(Err(refused)) = tokio::task::spawn_blocking(autostart::enable_linger).await {
         println!(
             "linger could not be switched on ({}), so coverage ends at logout; an administrator can \
@@ -212,6 +208,8 @@ pub(crate) async fn install(args: &InstallArgs, control_path: &Path) -> u8 {
         return exit::OTHER;
     }
     println!("the daemon is running, and starts again at every login");
+    // Only now: what an Update kept aside is the way back from a `keepster` whose daemon does not run.
+    update::after_install(&exe);
     if autostart::linger() == autostart::Linger::LogoutGap {
         println!("coverage ends at logout: this platform stops a user's agents when they log out");
     }

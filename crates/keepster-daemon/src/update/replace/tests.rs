@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+mod copied;
 mod put_back;
+mod staged;
 
 /// An installation of the old binaries, and the new ones outside it.
 struct Installation {
@@ -235,124 +237,6 @@ fn off_windows_a_previous_binary_that_cannot_be_put_back_is_said_to_be_where_it_
 /// `std::fs::hard_link`, as [`replace`] takes it.
 fn hard_link(original: &Path, link: &Path) -> io::Result<()> {
     std::fs::hard_link(original, link)
-}
-
-/// The hard link of a filesystem that has none.
-fn no_hard_links(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-#[test]
-fn where_there_are_no_hard_links_the_old_binary_is_copied_aside() {
-    let installation = Installation::new();
-
-    replace(
-        &installation.replacements(),
-        "s",
-        false,
-        &mut no_hard_links,
-        &mut |from, to| std::fs::rename(from, to),
-    )
-    .expect("replaced");
-
-    assert_eq!(
-        installation.contents(),
-        files(&[
-            ("keepster", "the new keepster"),
-            ("keepster-tray", "the new keepster-tray"),
-            ("keepster.old-s", "the old keepster"),
-            ("keepster-tray.old-s", "the old keepster-tray"),
-        ])
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_copy_aside_that_fails_leaves_nothing_of_itself() {
-    let installation = Installation::new();
-    let before = installation.contents();
-
-    // No hard link for the second binary, and in the copy's way a link leading nowhere, standing for
-    // what a copy that stops half way leaves.
-    let failed = replace(
-        &installation.replacements(),
-        "s",
-        false,
-        &mut |original, link| {
-            if original.ends_with("keepster-tray") {
-                std::os::unix::fs::symlink("no-such-folder/file", link)?;
-                return no_hard_links(original, link);
-            }
-            hard_link(original, link)
-        },
-        &mut |from, to| std::fs::rename(from, to),
-    )
-    .expect_err("nothing to copy into");
-
-    let left = installation.bin().join("keepster-tray.old-s");
-    assert!(!left.is_symlink(), "{} is left", left.display());
-    assert_eq!(installation.contents(), before);
-    assert!(failed.say_unchanged);
-    assert!(failed.why.contains("keepster-tray"), "{}", failed.why);
-}
-
-#[test]
-fn what_a_run_that_died_left_staged_is_removed_and_nothing_that_only_looks_like_it() {
-    let installation = Installation::new();
-    let kept = [
-        // Fifteen digits, seventeen, and one that is not hexadecimal.
-        ".keepster.new-0123456789abcde",
-        ".keepster.new-0123456789abcdef0",
-        ".keepster.new-0123456789abcdeg",
-        // Another binary's, an old file kept aside, and one that is not hidden.
-        ".another.new-0123456789abcdef",
-        ".keepster.old-0123456789abcdef",
-        "keepster.new-0123456789abcdef",
-    ];
-    for name in kept.iter().chain(&[
-        ".keepster.new-0123456789abcdef",
-        ".keepster.new-fedcba9876543210",
-        ".keepster-tray.new-0123456789abcdef",
-    ]) {
-        std::fs::write(installation.bin().join(name), "left").expect("a file");
-    }
-
-    replace(
-        &installation.replacements(),
-        "s",
-        false,
-        &mut hard_link,
-        &mut |from, to| std::fs::rename(from, to),
-    )
-    .expect("replaced");
-
-    let mut expected = files(&[
-        ("keepster", "the new keepster"),
-        ("keepster-tray", "the new keepster-tray"),
-        ("keepster.old-s", "the old keepster"),
-        ("keepster-tray.old-s", "the old keepster-tray"),
-    ]);
-    expected.extend(files(&kept.map(|name| (name, "left"))));
-    assert_eq!(installation.contents(), expected);
-}
-
-#[test]
-fn something_staged_that_cannot_be_removed_stays_and_fails_nothing() {
-    let installation = Installation::new();
-    // A folder, which removing a file never removes.
-    let left = installation.bin().join(".keepster.new-0123456789abcdef");
-    std::fs::create_dir(&left).expect("a folder");
-
-    replace(
-        &installation.replacements(),
-        "s",
-        false,
-        &mut hard_link,
-        &mut |from, to| std::fs::rename(from, to),
-    )
-    .expect("replaced");
-
-    assert!(left.is_dir());
 }
 
 #[test]

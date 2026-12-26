@@ -7,7 +7,6 @@
 //! where that is refused. The files kept aside stay, as the previous release, so that an Update whose
 //! daemon does not come up can put them back, until they are cleared.
 
-use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,6 +15,7 @@ use keepster_cli::exit;
 
 use super::Failed;
 
+pub(super) mod leftovers;
 #[cfg(test)]
 mod tests;
 
@@ -63,17 +63,13 @@ pub(super) fn replace(
     rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<Replaced, Failed> {
     for file in files {
-        remove_leftovers(&file.installed, &staged_prefix(&file.installed));
+        leftovers::clear_staged(&file.installed);
     }
     // Every new file is beside its final name before any installed one is touched, so what can fail
     // for lack of space or of permission fails with the installation as it was.
     let staged: Vec<PathBuf> = files
         .iter()
-        .map(|file| {
-            let mut name = staged_prefix(&file.installed);
-            name.push(suffix);
-            file.installed.with_file_name(name)
-        })
+        .map(|file| leftovers::staged(&file.installed, suffix))
         .collect();
     for (file, copy) in files.iter().zip(&staged) {
         if let Err(error) = stage(&file.new, copy) {
@@ -87,21 +83,15 @@ pub(super) fn replace(
         windows,
     };
     let swapped = files.iter().zip(&staged).try_for_each(|(file, staged)| {
-        let mut name = aside_prefix(&file.installed);
-        name.push(suffix);
-        let aside = file.installed.with_file_name(name);
-        let moved = Moved {
-            installed: file.installed.clone(),
-            aside,
-            staged: staged.clone(),
-        };
+        let moved = Moved::of(&file.installed, suffix);
         let failed = |error| format!("could not replace {}: {error}", file.installed.display());
         if windows {
             rename(&file.installed, &moved.aside).map_err(failed)?;
             replaced.files.push(moved);
             rename(staged, &file.installed).map_err(failed)
         } else {
-            keep(&file.installed, &moved.aside, link).map_err(failed)?;
+            let copying = leftovers::copying(&file.installed, suffix);
+            keep(&file.installed, &moved.aside, &copying, link, rename).map_err(failed)?;
             // Over the installed file, atomically: its path is never without a program.
             rename(staged, &file.installed).map_err(|error| {
                 // The installed file is as it was, so what was kept of it goes rather than back.
@@ -129,6 +119,29 @@ pub(super) fn replace(
 }
 
 impl Replaced {
+    /// What the run of `suffix`, which is no more, replaced of the files `installed`, in the order it did,
+    /// as far as it can still be put back: the files whose previous one is still kept aside. `windows` is
+    /// as [`replace`] takes it.
+    pub(super) fn left_of(installed: &[PathBuf], suffix: &str, windows: bool) -> Self {
+        let files = installed
+            .iter()
+            .map(|installed| Moved::of(installed, suffix))
+            .filter(|moved| moved.aside.exists())
+            .collect();
+
+        Self { files, windows }
+    }
+
+    /// Whether there is nothing to put back.
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Whether the previous `installed` can be put back.
+    pub(super) fn holds(&self, installed: &Path) -> bool {
+        self.files.iter().any(|moved| moved.installed == installed)
+    }
+
     /// Put every previous file back in place of the new one, the last replaced first, with `rename` as
     /// [`replace`] takes it. One that cannot be put back keeps none of the others from it, and the error
     /// says where it is.
@@ -159,6 +172,15 @@ impl Replaced {
 }
 
 impl Moved {
+    /// `installed` as the run of `suffix` moves it aside.
+    fn of(installed: &Path, suffix: &str) -> Self {
+        Self {
+            installed: installed.to_owned(),
+            aside: leftovers::aside(installed, suffix),
+            staged: leftovers::staged(installed, suffix),
+        }
+    }
+
     /// Put the previous file back in place of the new one, with `rename`, in Windows' way when `windows`.
     fn put_back(
         &self,
@@ -186,21 +208,27 @@ impl Moved {
 }
 
 /// Keep what is at `installed` at `aside` too, leaving it where it is: by a hard link made with `link`,
-/// or by a copy where that is refused.
+/// or where that is refused by a copy. That is made at `copying` and renamed with `rename` once it is
+/// whole and on the disk: half of one at `aside` would be put back over the good file.
 fn keep(
     installed: &Path,
     aside: &Path,
+    copying: &Path,
     link: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
+    rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     // Whatever the refusal: a filesystem with no hard links does not say so in one way only.
     if link(installed, aside).is_ok() {
         return Ok(());
     }
 
-    fs::copy(installed, aside).map(drop).inspect_err(|_| {
-        // What was copied before it stopped; nothing can be done about one that will not go.
-        let _ = fs::remove_file(aside);
-    })
+    fs::copy(installed, copying)
+        .and_then(|_| sync(copying))
+        .and_then(|()| rename(copying, aside))
+        .inspect_err(|_| {
+            // What was copied before it stopped; nothing can be done about one that will not go.
+            let _ = fs::remove_file(copying);
+        })
 }
 
 /// Remove the staged copies that are still there.
@@ -209,54 +237,6 @@ fn remove(staged: &[PathBuf]) {
         // One renamed into place is gone already, and nothing can be done about one that will not go.
         let _ = fs::remove_file(path);
     }
-}
-
-/// Remove what earlier runs left beside `installed`: the previous files kept aside, and the copies staged
-/// by runs that died before they could remove them.
-pub(super) fn clear(installed: &Path) {
-    for prefix in [aside_prefix(installed), staged_prefix(installed)] {
-        remove_leftovers(installed, &prefix);
-    }
-}
-
-/// Remove the files beside `installed` that are named `prefix` followed by the 16 hexadecimal digits an
-/// Update's suffix is.
-fn remove_leftovers(installed: &Path, prefix: &OsStr) {
-    let Some(entries) = installed.parent().and_then(|bin| fs::read_dir(bin).ok()) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let suffix = name
-            .as_encoded_bytes()
-            .strip_prefix(prefix.as_encoded_bytes());
-        if suffix.is_some_and(|it| it.len() == 16 && it.iter().all(u8::is_ascii_hexdigit)) {
-            // One that will not go is in the way of nothing: each run's files have a suffix of their own.
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// What the name of a copy staged for `installed` begins with, its suffix following.
-fn staged_prefix(installed: &Path) -> OsString {
-    let mut name = OsString::from(".");
-    name.push(file_name(installed));
-    name.push(".new-");
-
-    name
-}
-
-/// What the name `installed` is kept aside under begins with, its suffix following.
-fn aside_prefix(installed: &Path) -> OsString {
-    let mut name = file_name(installed).to_owned();
-    name.push(".old-");
-
-    name
-}
-
-/// The last part of `path`, which every installed file has.
-fn file_name(path: &Path) -> &OsStr {
-    path.file_name().unwrap_or(path.as_os_str())
 }
 
 /// Copy `new` to `staged`, as a program anyone may run, and onto the disk: what takes an installed
@@ -270,6 +250,15 @@ fn stage(new: &Path, staged: &Path) -> io::Result<()> {
         fs::set_permissions(staged, fs::Permissions::from_mode(0o755))?;
     }
 
-    // Opened for writing, without which Windows does not flush a file.
-    fs::OpenOptions::new().write(true).open(staged)?.sync_all()
+    sync(staged)
+}
+
+/// Have what is in the file at `path` on the disk.
+fn sync(path: &Path) -> io::Result<()> {
+    // Windows flushes only a file opened for writing, which elsewhere a program's mode may not allow.
+    fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(windows))
+        .open(path)?
+        .sync_all()
 }

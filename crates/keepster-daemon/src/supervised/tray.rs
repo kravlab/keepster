@@ -12,6 +12,10 @@ pub(crate) enum Said {
     NotDone(String),
 }
 
+/// What is said of a tray that is left to start at the next graphical login.
+const AT_NEXT_LOGIN: &str =
+    "there is no graphical session now, so the tray starts at the next graphical login";
+
 /// What installing the tray's autostart did, said honestly of a machine with no graphical session now,
 /// and of a tray running from before that could not be ended: then the tray asked for is not the one
 /// running, which the install reports as not done.
@@ -21,65 +25,84 @@ pub(super) fn tray_installed(installed: &tray::TrayInstalled) -> Said {
             "installed {}; the tray is running, and starts again at every graphical login",
             installed.entry
         )),
-        tray::TrayStart::NextLogin => Said::Done(format!(
-            "installed {}; there is no graphical session now, so the tray starts at the next \
+        tray::TrayStart::NextLogin => {
+            Said::Done(format!("installed {}; {AT_NEXT_LOGIN}", installed.entry))
+        }
+        tray::TrayStart::RunningUnknown => Said::Done(format!(
+            "installed {}; whether a tray is running could not be told, for lack of a per-user \
+             runtime directory, so none was ended or started, and the tray starts at the next \
              graphical login",
             installed.entry
         )),
-        tray::TrayStart::NotReplaced(tray::TrayNotEnded { pid: Some(pid) }) => {
+        tray::TrayStart::NotReplaced(not_ended) => {
+            let (which, left) = match not_ended.pid {
+                Some(_) => ("the tray already running", "not replaced"),
+                None => ("a tray already running", "not ended or replaced"),
+            };
             Said::NotDone(format!(
-                "installed {}, but the tray already running (pid {pid}) could not be ended within \
-                 {}s, so it was not replaced; quit it, then run `keepster install` again",
+                "installed {}, but {}, so it was {left}; quit it, then run `keepster install` again",
                 installed.entry,
-                tray::END_PATIENCE.as_secs()
+                why_not_ended(which, not_ended)
             ))
         }
+    }
+}
+
+/// Why the tray holding its lock, named `which`, was not ended: the part `keepster install` and
+/// `keepster update` say alike.
+fn why_not_ended(which: &str, not_ended: tray::TrayNotEnded) -> String {
+    let patience = tray::END_PATIENCE.as_secs();
+    match not_ended.pid {
+        Some(pid) => format!("{which} (pid {pid}) could not be ended within {patience}s"),
         // Nothing was asked to end: no pid was there to ask by.
-        tray::TrayStart::NotReplaced(tray::TrayNotEnded { pid: None }) => Said::NotDone(format!(
-            "installed {}, but a tray already running holds its lock but named no pid within {}s, \
-             so it was not ended or replaced; quit it, then run `keepster install` again",
-            installed.entry,
-            tray::END_PATIENCE.as_secs()
-        )),
+        None => format!("{which} holds its lock but named no pid within {patience}s"),
     }
 }
 
 /// What an Update did with the tray, from what [`tray::restart`] returned: said so that it holds for a
 /// tray started by hand as for one with an autostart entry, since an Update never writes one.
-pub(crate) fn tray_updated(restarted: &Result<Option<tray::TrayStart>, ServiceError>) -> Said {
+pub(crate) fn tray_updated(restarted: &Result<tray::TrayRestart, ServiceError>) -> Said {
     let not_ended = match restarted {
-        Ok(None) => {
+        Ok(tray::TrayRestart::NoTray) => {
             return Said::Done(
                 "no tray is running or starts at login, so none was started".to_owned(),
             );
         }
-        Ok(Some(tray::TrayStart::Started)) => {
+        Ok(tray::TrayRestart::Start(tray::TrayStart::RunningUnknown)) => {
+            return Said::Done(
+                "whether a tray is running could not be told, for lack of a per-user runtime \
+                 directory, so none was ended or started; one that is running goes on as the previous \
+                 release until it is quit"
+                    .to_owned(),
+            );
+        }
+        Ok(tray::TrayRestart::Start(tray::TrayStart::Started)) => {
             return Said::Done("the new tray was started".to_owned());
         }
-        Ok(Some(tray::TrayStart::NextLogin)) => {
+        Ok(tray::TrayRestart::NextLogin { running: true }) => {
             return Said::Done(
                 "there is no graphical session now, so no tray was started; one already running was \
                  left alone, and goes on as the previous release until it is quit"
                     .to_owned(),
             );
         }
-        Ok(Some(tray::TrayStart::NotReplaced(not_ended))) => not_ended,
+        Ok(
+            tray::TrayRestart::NextLogin { running: false }
+            | tray::TrayRestart::Start(tray::TrayStart::NextLogin),
+        ) => {
+            return Said::Done(AT_NEXT_LOGIN.to_owned());
+        }
+        Ok(tray::TrayRestart::Start(tray::TrayStart::NotReplaced(not_ended))) => not_ended,
         Err(error) => return Said::NotDone(format!("the tray was not restarted: {error}")),
     };
-    let patience = tray::END_PATIENCE.as_secs();
-    let why = match not_ended.pid {
-        Some(pid) => {
-            format!("the tray running now (pid {pid}) could not be ended within {patience}s")
-        }
-        // Nothing was asked to end: no pid was there to ask by.
-        None => format!(
-            "the tray running now holds its lock but named no pid within {patience}s, so it was not \
-             ended"
-        ),
+    let unasked = match not_ended.pid {
+        Some(_) => "",
+        None => ", so it was not ended",
     };
 
     Said::NotDone(format!(
-        "{why}, and goes on as the previous release; quit it, then start `{}` again",
+        "{}{unasked}, and goes on as the previous release; quit it, then start `{}` again",
+        why_not_ended("the tray running now", *not_ended),
         tray::BINARY
     ))
 }
@@ -87,7 +110,7 @@ pub(crate) fn tray_updated(restarted: &Result<Option<tray::TrayStart>, ServiceEr
 #[cfg(test)]
 mod tests {
     use keepster_service::Pid;
-    use keepster_service::autostart::tray::{TrayInstalled, TrayNotEnded, TrayStart};
+    use keepster_service::autostart::tray::{TrayInstalled, TrayNotEnded, TrayRestart, TrayStart};
 
     use super::{Said, ServiceError, tray_installed, tray_updated};
 
@@ -119,6 +142,24 @@ mod tests {
 
         assert!(said.contains("no graphical session now"), "{said}");
         assert!(said.contains("next graphical login"), "{said}");
+    }
+
+    #[test]
+    fn an_install_that_cannot_tell_whether_a_tray_runs_says_so_and_counts_as_done() {
+        let said = tray_installed(&TrayInstalled {
+            entry: "/home/u/.config/autostart/keepster-tray.desktop".to_owned(),
+            start: TrayStart::RunningUnknown,
+        });
+
+        assert_eq!(
+            said,
+            Said::Done(
+                "installed /home/u/.config/autostart/keepster-tray.desktop; whether a tray is \
+                 running could not be told, for lack of a per-user runtime directory, so none was \
+                 ended or started, and the tray starts at the next graphical login"
+                    .to_owned()
+            )
+        );
     }
 
     #[test]
@@ -160,9 +201,27 @@ mod tests {
     #[test]
     fn an_update_that_left_no_tray_undone_claims_no_autostart_entry() {
         for (restarted, words) in [
-            (None, "none was started"),
-            (Some(TrayStart::Started), "the new tray was started"),
-            (Some(TrayStart::NextLogin), "no graphical session now"),
+            (TrayRestart::NoTray, "none was started"),
+            (
+                TrayRestart::Start(TrayStart::RunningUnknown),
+                "could not be told",
+            ),
+            (
+                TrayRestart::Start(TrayStart::Started),
+                "the new tray was started",
+            ),
+            (
+                TrayRestart::Start(TrayStart::NextLogin),
+                "so the tray starts at the next graphical login",
+            ),
+            (
+                TrayRestart::NextLogin { running: true },
+                "one already running was left alone",
+            ),
+            (
+                TrayRestart::NextLogin { running: false },
+                "so the tray starts at the next graphical login",
+            ),
         ] {
             let Said::Done(said) = tray_updated(&Ok(restarted)) else {
                 panic!("nothing was left undone: {restarted:?}");
@@ -179,7 +238,8 @@ mod tests {
             (Pid::new(4242), "(pid 4242) could not be ended within 5s"),
             (None, "named no pid within 5s, so it was not ended"),
         ] {
-            let restarted = Ok(Some(TrayStart::NotReplaced(TrayNotEnded { pid })));
+            let not_replaced = TrayStart::NotReplaced(TrayNotEnded { pid });
+            let restarted = Ok(TrayRestart::Start(not_replaced));
 
             let Said::NotDone(said) = tray_updated(&restarted) else {
                 panic!("the new tray is not the one running");

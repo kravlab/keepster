@@ -6,36 +6,27 @@
 
 #[cfg(all(feature = "test-stand-ins", target_os = "linux"))]
 mod moved_aside;
+mod runtime_directory;
 #[cfg(all(
     feature = "test-stand-ins",
     any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) mod tray_replacement;
+#[cfg(target_os = "linux")]
+mod unit;
 
 #[cfg(target_os = "linux")]
 use std::path::Path;
 
 use crate::cli_lifecycle::Sandbox;
+#[cfg(target_os = "linux")]
+pub(crate) use unit::installed_unit;
+#[cfg(all(feature = "test-stand-ins", target_os = "linux"))]
+pub(crate) use unit::installed_unit_running;
 
 /// A command's output as text, whatever bytes it held.
 pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// What a person would have after `keepster install` on Linux, as files: the unit, and the link
-/// enabling it.
-#[cfg(target_os = "linux")]
-pub(crate) fn installed_unit(sandbox: &Sandbox) {
-    let units = sandbox.unit_dir();
-    std::fs::create_dir_all(units.join("default.target.wants")).expect("the unit directories");
-    let unit = units.join("keepster.service");
-    std::fs::write(
-        &unit,
-        keepster_service::autostart::systemd_unit(Path::new("/usr/bin/keepster")),
-    )
-    .expect("the unit");
-    std::os::unix::fs::symlink(&unit, units.join("default.target.wants/keepster.service"))
-        .expect("enabled");
 }
 
 #[tokio::test]
@@ -334,73 +325,4 @@ async fn service_no_longer_installs_or_uninstalls() {
             text(&run.stderr)
         );
     }
-}
-
-/// The runtime directory a daemon and a tray of this sandbox leave behind, with nothing holding it.
-fn left_runtime_directory(sandbox: &Sandbox) -> std::path::PathBuf {
-    let runtime = sandbox
-        .control_path()
-        .parent()
-        .expect("the runtime directory")
-        .to_path_buf();
-    std::fs::create_dir_all(&runtime).expect("the runtime directory");
-    for name in [
-        "daemon.sock",
-        "ui-token",
-        keepster_service::PID_FILE,
-        keepster_service::TRAY_PID_FILE,
-    ] {
-        std::fs::write(runtime.join(name), b"left").expect("a leftover");
-    }
-    runtime
-}
-
-#[tokio::test]
-async fn uninstall_removes_the_runtime_directory() {
-    let sandbox = Sandbox::new();
-    let runtime = left_runtime_directory(&sandbox);
-
-    let run = sandbox.run(&["uninstall"]).await;
-
-    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
-    assert!(!runtime.exists(), "nothing of a daemon's start is left");
-    assert!(
-        text(&run.stdout).contains(&format!("removed {}", runtime.display())),
-        "{}",
-        text(&run.stdout)
-    );
-}
-
-#[tokio::test]
-async fn uninstall_leaves_the_lock_of_a_tray_still_running() {
-    // A tray running now goes on until its session ends; unlinking its lock would let a second one start
-    // beside it.
-    let sandbox = Sandbox::new();
-    let runtime = left_runtime_directory(&sandbox);
-    let tray = keepster_service::lock_pid_file(&runtime.join(keepster_service::TRAY_PID_FILE))
-        .expect("the tray's lock");
-
-    let run = sandbox.run(&["uninstall"]).await;
-
-    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
-    assert!(runtime.join(keepster_service::TRAY_PID_FILE).exists());
-    for gone in ["daemon.sock", "ui-token", keepster_service::PID_FILE] {
-        assert!(!runtime.join(gone).exists(), "{gone} is left");
-    }
-    drop(tray);
-}
-
-#[tokio::test]
-async fn uninstall_leaves_the_runtime_directory_of_a_daemon_still_running() {
-    // One no service manager started, which no unit removal stops: its socket and its lock are its own.
-    let sandbox = Sandbox::new();
-    let _bare = sandbox.daemon().await;
-
-    let run = sandbox.run(&["uninstall"]).await;
-
-    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
-    assert!(
-        keepster_service::daemon_answers(&sandbox.control_path()),
-        "the daemon still answers"
-    );
 }

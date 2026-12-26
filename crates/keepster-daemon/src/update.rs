@@ -12,25 +12,30 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use keepster_cli::{UpdateArgs, exit};
-use keepster_service::autostart;
 use semver::Version;
 
-pub(crate) use self::installation::clear_moved_aside;
+pub(crate) use self::recovery::after_install;
 
+use self::failed::{Failed, complaint};
 use self::installation::Installation;
 use self::interrupt::{Attempt, INTERRUPTED};
-use self::releases::{Releases, Unfetched};
+use self::marker::{Marker, Phase, Record};
+use self::recovery::Recovered;
+use self::releases::Releases;
 use self::replace::Replaced;
-use self::restart::{Daemon, Done};
+use self::restart::{Daemon, Standing};
 use self::sums::Listed;
 use crate::StopSignals;
 
 mod archive;
 mod download;
+mod failed;
 mod installation;
 mod interrupt;
 mod latest;
+mod marker;
 mod named;
+mod recovery;
 mod releases;
 mod replace;
 mod restart;
@@ -38,6 +43,7 @@ mod sums;
 mod target;
 #[cfg(test)]
 mod tests;
+mod undo;
 
 /// This build's version, which is what is installed beside it.
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
@@ -83,11 +89,13 @@ pub(crate) async fn update(asked: &UpdateArgs, control_path: Option<&Path>) -> u
     match outcome {
         Ok(done) => {
             println!("{}", done.said);
-            let Some(not_done) = done.not_done else {
+            if done.not_done.is_empty() {
                 return exit::SUCCESS;
-            };
+            }
             // The Update stands; the exit code says that something of it was not done.
-            eprintln!("keepster: {not_done}");
+            for not_done in done.not_done {
+                eprintln!("keepster: {not_done}");
+            }
             exit::OTHER
         }
         Err(failed) => {
@@ -103,7 +111,7 @@ async fn work(
     attempt: Arc<Attempt>,
     asked: UpdateArgs,
     control_path: Option<PathBuf>,
-) -> Result<Done, Failed> {
+) -> Result<Standing, Failed> {
     // Blocking from end to end, so it keeps off the runtime's own threads.
     let outcome = tokio::task::spawn_blocking(move || {
         let exe = std::env::current_exe()
@@ -115,7 +123,7 @@ async fn work(
             OS,
             ARCH,
             &asked,
-            Daemon::of(autostart::autostart(), control_path),
+            Daemon::found(&exe, control_path),
         )
     })
     .await
@@ -129,23 +137,16 @@ async fn work(
     })?;
 
     match outcome {
-        Outcome::Nothing(said) => Ok(Done {
+        Outcome::Nothing(said) => Ok(Standing {
             said,
-            not_done: None,
+            not_done: Vec::new(),
         }),
-        Outcome::Swapped(swapped) => restart::finish(swapped).await,
+        Outcome::Swapped(swapped) => {
+            let done = swapped.said();
+            restart::finish(swapped, &done).await
+        }
+        Outcome::BrokenOff(swapped, named) => recovery::finish(swapped, named).await,
     }
-}
-
-/// What a person is told of an Update that stopped.
-fn complaint(failed: &Failed) -> String {
-    let kept = if failed.say_unchanged {
-        "; nothing was changed"
-    } else {
-        ""
-    };
-
-    format!("keepster: {}{kept}", failed.why)
 }
 
 /// Put the release `asked` names, or else the latest, of the releases `setting` names for the platform
@@ -169,6 +170,10 @@ fn run(
     let installation = Installation::of(exe)?;
     // Before anything is fetched: a download that could not be installed is for nothing.
     attempt.uninterrupted(|| installation.check_writable())?;
+    let program = match recovery::recover(attempt, &installation, &daemon)? {
+        Recovered::Clear(program) => program,
+        Recovered::Unfinished(swapped) => return Ok(Outcome::BrokenOff(swapped, named)),
+    };
     let releases = Releases::from_setting(setting)?;
     let installed = Version::parse(INSTALLED)
         .map_err(|error| format!("this build's version {INSTALLED} is not one: {error}"))?;
@@ -179,8 +184,7 @@ fn run(
     let wanted = match found {
         Wanted::Release(listed) => listed,
         Wanted::Nothing(said) => {
-            // What an earlier Update could not remove, such as a file then running on Windows.
-            clear_moved_aside(exe);
+            recovery::clear_moved_aside(&installation);
             return Ok(Outcome::Nothing(said));
         }
     };
@@ -198,23 +202,37 @@ fn run(
     // Not the clock's (ADR 0012): the old files kept aside only need names of their own.
     let suffix =
         getrandom::u64().map_err(|error| format!("no random name could be made: {error}"))?;
+    let record = Record {
+        from: INSTALLED.to_owned(),
+        to: wanted.version.to_string(),
+        newer: wanted.version.cmp_precedence(&installed) == Ordering::Greater,
+        suffix: format!("{suffix:016x}"),
+        phase: Phase::Replacing,
+    };
+    // In this order: an Update that ends for an interrupt leaves no marker.
     attempt.begin_replacing()?;
-    let files = replace::replace(
+    let marker = Marker::begin(&installation, &program, &record)?;
+    let replaced = replace::replace(
         &installation.replacements(&temporary),
-        &format!("{suffix:016x}"),
+        &record.suffix,
         cfg!(windows),
         &mut |original, link| std::fs::hard_link(original, link),
         &mut |from, to| std::fs::rename(from, to),
-    )?;
+    );
+    let files = match replaced {
+        Ok(files) => files,
+        Err(failed) => {
+            marker.replacing_failed(&installation, &record, &failed);
+            return Err(failed);
+        }
+    };
 
-    let [tray, _] = installation::binaries();
     Ok(Outcome::Swapped(Swapped {
-        newer: wanted.version.cmp_precedence(&installed) == Ordering::Greater,
-        version: wanted.version,
-        exe: exe.to_owned(),
-        tray: installation.directory().join(tray),
+        record,
+        installation,
         files,
         daemon,
+        marker,
     }))
 }
 
@@ -225,30 +243,34 @@ enum Outcome {
     Nothing(String),
     /// The release's binaries are in place, and what is running is still the previous release.
     Swapped(Swapped),
+    /// Nothing of what was asked for, as an earlier Update, this one, is to be finished or undone first;
+    /// and the version that was named, if one was.
+    BrokenOff(Swapped, Option<Version>),
 }
 
 /// A release put in place, which can still be undone.
 #[derive(Debug)]
 struct Swapped {
-    /// The release's version.
-    version: Version,
-    /// Whether it is newer than the one it replaced.
-    newer: bool,
-    /// The path `keepster` was run as, which the running program can no longer be asked for: its own
-    /// file was moved aside or replaced.
-    exe: PathBuf,
-    /// Where the tray of this installation is, or would be.
-    tray: PathBuf,
+    /// From which version to which.
+    record: Record,
+    /// The installation, as it was found before its files were moved: the running program can no longer
+    /// be asked for its path.
+    installation: Installation,
     /// The files replaced, and where the previous ones are kept.
     files: Replaced,
     /// What is to be done with the daemon.
     daemon: Daemon,
+    /// The Update's marker, locked until this is dropped.
+    marker: Marker,
 }
 
 impl Swapped {
     /// What a person is told of the release put in place.
     fn said(&self) -> String {
-        format!("updated Keepster from {INSTALLED} to {}", self.version)
+        format!(
+            "updated Keepster from {} to {}",
+            self.record.from, self.record.to
+        )
     }
 }
 
@@ -258,42 +280,4 @@ enum Wanted {
     Release(Listed),
     /// Nothing, there being nothing to do: what to tell the person.
     Nothing(String),
-}
-
-/// Why an Update stopped.
-#[derive(Debug)]
-struct Failed {
-    /// What went wrong.
-    why: String,
-    /// Whether what a person is told is to end by saying that nothing was changed: not when the
-    /// installation directory is no longer as it was, nor when `why` says so itself.
-    say_unchanged: bool,
-    /// The exit code the command ends with.
-    code: u8,
-}
-
-impl Failed {
-    /// A failure for the reason `why` that left the installation as it was, ending the command with
-    /// `code`.
-    fn with_code(why: String, code: u8) -> Self {
-        Self {
-            why,
-            say_unchanged: true,
-            code,
-        }
-    }
-}
-
-/// What fails before the installation is touched leaves it as it was.
-impl From<String> for Failed {
-    fn from(why: String) -> Self {
-        Self::with_code(why, exit::OTHER)
-    }
-}
-
-/// A file that could not be fetched leaves the installation as it was, whether it is missing or not.
-impl From<Unfetched> for Failed {
-    fn from(unfetched: Unfetched) -> Self {
-        Self::from(unfetched.why)
-    }
 }

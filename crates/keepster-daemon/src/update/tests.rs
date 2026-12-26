@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use super::releases::tests::file_url;
 use super::*;
 
+mod broken_off;
 mod named;
 
 /// This build's version: what the installation is.
@@ -88,7 +89,7 @@ impl Fixture {
         )
         .map(|outcome| match outcome {
             Outcome::Nothing(said) => said,
-            Outcome::Swapped(swapped) => swapped.said(),
+            Outcome::Swapped(swapped) | Outcome::BrokenOff(swapped, _) => swapped.said(),
         })
     }
 

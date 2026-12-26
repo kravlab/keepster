@@ -8,7 +8,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod command;
+mod program;
 pub mod tray;
+
+use command::run;
+pub use program::{launch_agent_program, scheduled_task_program, systemd_unit_program};
+use program::{systemd_quoted, xml_escaped};
 
 /// The exit code of a daemon refused because another one holds the pid file's lock, which the systemd
 /// unit does not restart on, since starting it again would be refused again.
@@ -50,27 +56,6 @@ pub fn systemd_unit(exe: &Path) -> String {
          WantedBy=default.target\n",
         systemd_quoted(exe)
     )
-}
-
-/// `path` as one word of an `ExecStart=` line: double-quoted, with what would end the quoting escaped,
-/// and `%` doubled so systemd expands no specifier inside it.
-fn systemd_quoted(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    let mut quoted = String::with_capacity(text.len() + 2);
-    quoted.push('"');
-    for character in text.chars() {
-        match character {
-            '"' | '\\' => {
-                quoted.push('\\');
-                quoted.push(character);
-            }
-            '%' => quoted.push_str("%%"),
-            other => quoted.push(other),
-        }
-    }
-    quoted.push('"');
-
-    quoted
 }
 
 /// The LaunchAgent that runs `exe daemon` at login and again whenever it dies other than cleanly.
@@ -166,22 +151,6 @@ pub fn scheduled_task(exe: &Path, user: &str) -> String {
     )
 }
 
-fn xml_escaped(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&apos;"),
-            other => escaped.push(other),
-        }
-    }
-
-    escaped
-}
-
 /// Whether the daemon comes back at login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Autostart {
@@ -244,40 +213,6 @@ pub struct LingerRefused {
     pub detail: String,
 }
 
-/// Run `program` with `args`, failing with what it wrote to standard error when it does not succeed.
-///
-/// No shell: every argument is passed as it is.
-fn run(step: &str, program: &str, args: &[&str]) -> Result<(), ServiceError> {
-    let output = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| ServiceError::new(step, format!("`{program}` could not run: {error}")))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    let said = if said.is_empty() {
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    } else {
-        said
-    };
-
-    Err(ServiceError::new(
-        step,
-        format!(
-            "`{program} {}` exited with {}{}",
-            args.join(" "),
-            output.status,
-            if said.is_empty() {
-                String::new()
-            } else {
-                format!(": {said}")
-            }
-        ),
-    ))
-}
-
 fn write_file(step: &str, path: &Path, content: &[u8]) -> Result<(), ServiceError> {
     let failed = |error: io::Error| ServiceError::new(step, format!("{}: {error}", path.display()));
     if let Some(directory) = path.parent() {
@@ -295,7 +230,8 @@ fn remove_file(path: &Path) -> io::Result<()> {
 }
 
 pub use platform::{
-    autostart, enable_linger, install, restart, start, stop, uninstall, unit_location,
+    autostart, enable_linger, install, installed_program, restart, start, stop, uninstall,
+    unit_location,
 };
 
 #[cfg(target_os = "linux")]
@@ -303,269 +239,12 @@ pub use platform::{
 mod platform;
 
 #[cfg(target_os = "macos")]
-mod platform {
-    use super::*;
-
-    /// Where the LaunchAgent is, or would be.
-    pub fn unit_location() -> Option<PathBuf> {
-        std::env::var_os("HOME").map(|home| {
-            PathBuf::from(home)
-                .join("Library/LaunchAgents")
-                .join(format!("{LAUNCH_AGENT}.plist"))
-        })
-    }
-
-    /// The user's GUI domain, which a LaunchAgent belongs to.
-    pub(crate) fn domain() -> String {
-        format!("gui/{}", rustix::process::getuid().as_raw())
-    }
-
-    /// The daemon's agent in that domain.
-    fn service() -> String {
-        format!("{}/{LAUNCH_AGENT}", domain())
-    }
-
-    /// Unload the agent `label`, ending its process. An agent that is not loaded has nothing to unload,
-    /// so a failure is not one: what an uninstall needs is that the file goes, and a reload loads anew.
-    pub(crate) fn unload_agent(label: &str) {
-        let _ = run(
-            "unload the agent",
-            "launchctl",
-            &["bootout", &format!("{}/{label}", domain())],
-        );
-    }
-
-    /// Load the agent `label` from `plist`, replacing whatever an earlier install loaded, so the agent
-    /// just written is the one running.
-    pub(crate) fn reload_agent(label: &str, plist: &str) -> Result<(), ServiceError> {
-        unload_agent(label);
-        load_agent(plist)
-    }
-
-    /// Load the agent in `plist` into the user's GUI domain, which starts it. Apart from
-    /// [`reload_agent`] so that the tray's install can end a tray started outside launchd between the
-    /// unload and the load (issue 49).
-    ///
-    /// launchd tears an agent down after `bootout` returns, and a `bootstrap` arriving meanwhile fails
-    /// with an I/O error: it is asked again, a moment later, a few times.
-    pub(crate) fn load_agent(plist: &str) -> Result<(), ServiceError> {
-        let load = || {
-            run(
-                "load the agent",
-                "launchctl",
-                &["bootstrap", &domain(), plist],
-            )
-        };
-        let mut loaded = load();
-        for _ in 0..4 {
-            if loaded.is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            loaded = load();
-        }
-
-        loaded
-    }
-
-    /// launchd loads every agent in the user's `LaunchAgents` at login, so the file is the fact.
-    pub fn autostart() -> Autostart {
-        match unit_location() {
-            Some(plist) if plist.exists() => Autostart::Installed,
-            Some(_) => Autostart::NotInstalled,
-            None => Autostart::Unknown("no home directory to look for the agent in".to_owned()),
-        }
-    }
-
-    pub fn enable_linger() -> Result<(), LingerRefused> {
-        Ok(())
-    }
-
-    pub fn install(exe: &Path) -> Result<Installed, ServiceError> {
-        let plist = unit_location().ok_or_else(|| {
-            ServiceError::new("write the agent", "no home directory to write it in")
-        })?;
-        write_file("write the agent", &plist, launch_agent(exe).as_bytes())?;
-        let plist_text = plist.to_string_lossy().into_owned();
-
-        if let Err(error) = reload_agent(LAUNCH_AGENT, &plist_text) {
-            let _ = remove_file(&plist);
-            return Err(error);
-        }
-
-        Ok(Installed { unit: plist_text })
-    }
-
-    pub fn start() -> Result<(), ServiceError> {
-        run("start the agent", "launchctl", &["kickstart", &service()])
-    }
-
-    /// Stop the daemon. It exits cleanly on `SIGTERM`, which the agent's `KeepAlive` does not restart.
-    pub fn stop() -> Result<(), ServiceError> {
-        run(
-            "stop the agent",
-            "launchctl",
-            &["kill", "SIGTERM", &service()],
-        )
-    }
-
-    /// Stop the daemon and start it again, or start it when it was not running.
-    pub fn restart() -> Result<(), ServiceError> {
-        run(
-            "restart the agent",
-            "launchctl",
-            &["kickstart", "-k", &service()],
-        )
-    }
-
-    pub fn uninstall() -> Result<Option<String>, ServiceError> {
-        let Some(plist) = unit_location() else {
-            return Err(ServiceError::new(
-                "find the agent",
-                "no home directory to look in",
-            ));
-        };
-        if !plist.exists() {
-            return Ok(None);
-        }
-        unload_agent(LAUNCH_AGENT);
-        remove_file(&plist).map_err(|error| {
-            ServiceError::new("remove the agent", format!("{}: {error}", plist.display()))
-        })?;
-
-        Ok(Some(plist.display().to_string()))
-    }
-
-    pub(crate) fn linger_state() -> Linger {
-        Linger::LogoutGap
-    }
-}
+#[path = "autostart/macos.rs"]
+mod platform;
 
 #[cfg(windows)]
-mod platform {
-    use super::*;
-
-    /// The Scheduled Task has no file of the user's: it is named, not located.
-    pub fn unit_location() -> Option<PathBuf> {
-        Some(PathBuf::from(format!(r"Task Scheduler\{SCHEDULED_TASK}")))
-    }
-
-    /// `DOMAIN\name` of the invoking user, which the task runs as and starts at the logon of.
-    fn user() -> Option<String> {
-        let name = std::env::var("USERNAME").ok()?;
-        Some(match std::env::var("USERDOMAIN") {
-            Ok(domain) => format!(r"{domain}\{name}"),
-            Err(_) => name,
-        })
-    }
-
-    pub fn autostart() -> Autostart {
-        match std::process::Command::new("schtasks")
-            .args(["/Query", "/TN", SCHEDULED_TASK])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-        {
-            Ok(status) if status.success() => Autostart::Installed,
-            Ok(_) => Autostart::NotInstalled,
-            Err(error) => Autostart::Unknown(format!("`schtasks` could not run: {error}")),
-        }
-    }
-
-    pub fn enable_linger() -> Result<(), LingerRefused> {
-        Ok(())
-    }
-
-    pub fn install(exe: &Path) -> Result<Installed, ServiceError> {
-        let user = user().ok_or_else(|| {
-            ServiceError::new(
-                "name the user",
-                "USERNAME is not set, so the logon to start at is unknown",
-            )
-        })?;
-        // Task Scheduler reads its XML as UTF-16 with a byte order mark.
-        let mut encoded = vec![0xFF, 0xFE];
-        for unit in scheduled_task(exe, &user).encode_utf16() {
-            encoded.extend_from_slice(&unit.to_le_bytes());
-        }
-        let definition =
-            std::env::temp_dir().join(format!("keepster-task-{}.xml", std::process::id()));
-        write_file("write the task", &definition, &encoded)?;
-        let definition_text = definition.to_string_lossy().into_owned();
-
-        let created = run(
-            "register the task",
-            "schtasks",
-            &[
-                "/Create",
-                "/TN",
-                SCHEDULED_TASK,
-                "/XML",
-                &definition_text,
-                "/F",
-            ],
-        );
-        let _ = remove_file(&definition);
-        created?;
-        if let Err(error) = run(
-            "start the task",
-            "schtasks",
-            &["/Run", "/TN", SCHEDULED_TASK],
-        ) {
-            let _ = run(
-                "remove the task",
-                "schtasks",
-                &["/Delete", "/TN", SCHEDULED_TASK, "/F"],
-            );
-            return Err(error);
-        }
-
-        Ok(Installed {
-            unit: format!(r"Task Scheduler\{SCHEDULED_TASK}"),
-        })
-    }
-
-    pub fn start() -> Result<(), ServiceError> {
-        run(
-            "start the task",
-            "schtasks",
-            &["/Run", "/TN", SCHEDULED_TASK],
-        )
-    }
-
-    /// Stop the daemon. Ending a task ends its process outright, which the store survives as it
-    /// survives any kill.
-    pub fn stop() -> Result<(), ServiceError> {
-        run("end the task", "schtasks", &["/End", "/TN", SCHEDULED_TASK])
-    }
-
-    /// Stop the daemon and start it again. Ending a task that is not running fails, and is not a
-    /// reason to leave it stopped.
-    pub fn restart() -> Result<(), ServiceError> {
-        let _ = stop();
-        start()
-    }
-
-    pub fn uninstall() -> Result<Option<String>, ServiceError> {
-        if autostart() == Autostart::NotInstalled {
-            return Ok(None);
-        }
-        // Ending a task ends its process outright, which the store survives as it survives any kill.
-        let _ = run("end the task", "schtasks", &["/End", "/TN", SCHEDULED_TASK]);
-        run(
-            "remove the task",
-            "schtasks",
-            &["/Delete", "/TN", SCHEDULED_TASK, "/F"],
-        )?;
-
-        Ok(Some(format!(r"Task Scheduler\{SCHEDULED_TASK}")))
-    }
-
-    pub(crate) fn linger_state() -> Linger {
-        Linger::LogoutGap
-    }
-}
+#[path = "autostart/windows.rs"]
+mod platform;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod platform {
@@ -574,6 +253,10 @@ mod platform {
     const UNSUPPORTED: &str = "this platform has no service manager Keepster can register with";
 
     pub fn unit_location() -> Option<PathBuf> {
+        None
+    }
+
+    pub fn installed_program() -> Option<PathBuf> {
         None
     }
 

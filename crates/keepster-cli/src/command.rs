@@ -134,8 +134,9 @@ pub enum Command {
     Uninstall(UninstallArgs),
 
     /// Install the latest release in place of the running `keepster` and the tray beside it, when it is
-    /// newer, or the release `--version` names. Restarts the daemon when its autostart is installed, and
-    /// the tray when there is one, and undoes the update when the new daemon does not come up.
+    /// newer, or the release `--version` names. Restarts the daemon when its autostart is installed and
+    /// runs this `keepster`, and the tray when there is one, and undoes the update when the new daemon
+    /// does not come up.
     Update(UpdateArgs),
 
     /// Start, stop or inspect the daemon through its service manager.

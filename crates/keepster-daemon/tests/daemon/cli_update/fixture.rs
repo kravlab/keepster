@@ -32,8 +32,8 @@ fn target() -> &'static str {
 }
 
 /// An installation in a sandbox.
-pub(super) struct Installation {
-    pub(super) directory: PathBuf,
+pub(crate) struct Installation {
+    pub(crate) directory: PathBuf,
 }
 
 impl Installation {
@@ -79,7 +79,7 @@ impl Installation {
     }
 
     /// Every file of the installation directory, and what it holds.
-    pub(super) fn contents(&self) -> BTreeMap<String, Vec<u8>> {
+    pub(crate) fn contents(&self) -> BTreeMap<String, Vec<u8>> {
         std::fs::read_dir(&self.directory)
             .expect("the installation directory")
             .map(|entry| {
@@ -129,16 +129,20 @@ pub(super) fn latest_sums(sandbox: &Sandbox) -> PathBuf {
 }
 
 /// Put a FIFO nothing writes to in place of the archive of the release `version` that [`release`]
-/// published in `sandbox`, so that fetching it never ends.
-pub(super) fn hold_archive(sandbox: &Sandbox, version: &str) {
+/// published in `sandbox`, so that fetching it never ends. Returns the FIFO, and the archive to write into
+/// it for the fetching to end after all.
+pub(super) fn hold_archive(sandbox: &Sandbox, version: &str) -> (PathBuf, Vec<u8>) {
     let releases = sandbox.scratch("releases");
     let archive = archive_path(&releases, version, target(), Format::NATIVE);
+    let held = std::fs::read(&archive).expect("the archive");
     std::fs::remove_file(&archive).expect("the archive");
     let made = std::process::Command::new("mkfifo")
         .arg(&archive)
         .status()
         .expect("mkfifo runs");
     assert!(made.success(), "mkfifo {}", archive.display());
+
+    (archive, held)
 }
 
 /// Publish the release `version`, holding `binaries`, in the releases folder of `sandbox`, make it the

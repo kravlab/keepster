@@ -1,14 +1,15 @@
 //! What follows the replacing: the daemon restarted from the new binaries and seen to answer as the new
-//! release, or the previous binaries put back and the previous daemon restarted from them; then the tray.
+//! release, or the Update [undone](super::undo); then the tray.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use keepster_api::VersionInfo;
-use keepster_cli::{DaemonClient, exit};
-use keepster_service::autostart::{self, Autostart, ServiceError};
+use keepster_cli::DaemonClient;
+use keepster_service::autostart::{self, Autostart};
 
-use super::{Failed, INSTALLED, Swapped, clear_moved_aside};
+use super::undo::undo;
+use super::{Failed, Swapped};
 use crate::supervised::tray::{Said, tray_updated};
 use crate::supervised::{START_PATIENCE, blocking};
 
@@ -18,14 +19,14 @@ mod tests;
 /// How often a daemon is asked for its version while one is waited for.
 const POLL: Duration = Duration::from_millis(100);
 
-/// How long a daemon that nothing was able to restart has to say that it is still there.
-const GLANCE: Duration = Duration::from_secs(1);
-
 /// What an Update has to do with this installation's daemon.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Daemon {
     /// Its autostart is installed: it is restarted, and has to answer on this control path.
     Supervised(PathBuf),
+    /// The daemon's autostart runs another `keepster` than the one updated, the program at this path:
+    /// that daemon is another installation's, and is neither started nor restarted.
+    Another(PathBuf),
     /// It is neither started nor restarted.
     Unsupervised {
         /// Why not, for a person.
@@ -36,6 +37,17 @@ pub(super) enum Daemon {
 }
 
 impl Daemon {
+    /// What an Update of the installation run as `exe` has to do with the daemon, by the platform's
+    /// autostart as it is now and with `control_path` to ask on. Asked before anything is replaced:
+    /// afterwards the running program's own path no longer resolves on Linux.
+    pub(super) fn found(exe: &Path, control_path: Option<PathBuf>) -> Result<Self, String> {
+        match autostart::installed_program().filter(|program| runs_another(program, exe)) {
+            // Nothing is waited for, so no control path is needed.
+            Some(program) => Ok(Self::Another(program)),
+            None => Self::of(autostart::autostart(), control_path),
+        }
+    }
+
     /// What an Update has to do with the daemon whose autostart reads as `autostart` and which answers on
     /// `control_path`. An error for one that would be restarted and could not be heard from.
     pub(super) fn of(autostart: Autostart, control_path: Option<PathBuf>) -> Result<Self, String> {
@@ -58,28 +70,39 @@ impl Daemon {
     }
 }
 
+/// Whether `program` is another file than `exe`, links followed on both sides, as a package manager's link
+/// may be what a unit names. A program that is not there any more is not `exe`.
+fn runs_another(program: &Path, exe: &Path) -> bool {
+    program.canonicalize().ok() != exe.canonicalize().ok()
+}
+
+/// Why the daemon is not this installation's, `program` being what its autostart runs, for a person.
+pub(super) fn another_installations(program: &Path) -> String {
+    format!(
+        "the daemon's autostart runs another Keepster, {}",
+        program.display()
+    )
+}
+
 /// What a person is told of an Update that stands.
-pub(super) struct Done {
+pub(super) struct Standing {
     /// What was done, for standard output.
     pub(super) said: String,
-    /// What was not done as asked, for standard error and the exit code.
-    pub(super) not_done: Option<String>,
+    /// Each thing that was not done as asked, for standard error and the exit code.
+    pub(super) not_done: Vec<String>,
 }
 
 /// Have what is running run the release `swapped` put in place, the daemon first and then the tray, and
-/// remove the previous files; or undo the Update when that daemon is not confirmed. The tray is not
-/// touched before the daemon is confirmed, so an Update that is undone has left it alone.
-pub(super) async fn finish(swapped: Swapped) -> Result<Done, Failed> {
-    let to = swapped.version.to_string();
+/// remove the previous files and the marker; or undo the Update when that daemon is not confirmed. The tray
+/// is not touched before the daemon is confirmed, so an Update that is undone has left it alone. What a
+/// person is told of one that stands begins with `done`.
+pub(super) async fn finish(swapped: Swapped, done: &str) -> Result<Standing, Failed> {
+    let to = &swapped.record.to;
     let daemon_said = match &swapped.daemon {
         Daemon::Supervised(control_path) => {
-            let started = blocking(autostart::restart).await;
-            let confirmed = match &started {
-                Ok(()) => answering(control_path, |version| version == to, START_PATIENCE).await,
-                Err(error) => Err(refused(error)),
-            };
-            if let Err(why) = confirmed {
-                return Err(undo(&swapped, control_path, &why, started.is_ok()).await);
+            if let Err(silent) = restarted(control_path, |version| version == to).await {
+                let control_path = control_path.clone();
+                return Err(undo(swapped, &control_path, &silent).await);
             }
             format!("the daemon was restarted, and is running {to}")
         }
@@ -89,19 +112,24 @@ pub(super) async fn finish(swapped: Swapped) -> Result<Done, Failed> {
                 .is_some_and(keepster_service::daemon_answers);
             left_alone(why, answers)
         }
+        // Whatever answers now is not this installation's to speak of.
+        Daemon::Another(program) => format!(
+            "{}, so that daemon was left alone",
+            another_installations(program)
+        ),
     };
 
-    let mut said = format!("{}\n{daemon_said}", swapped.said());
-    let tray = swapped.tray.clone();
-    let mut not_done = None;
+    let mut said = format!("{done}\n{daemon_said}");
+    let tray = swapped.installation.tray();
+    let mut not_done = Vec::new();
     match tray_updated(&blocking(move || autostart::tray::restart(&tray)).await) {
         Said::Done(tray) => said.push_str(&format!("\n{tray}")),
-        Said::NotDone(tray) => not_done = Some(tray),
+        Said::NotDone(tray) => not_done.push(tray),
     }
     // Last, as on Windows the previous tray's file goes only once that tray has ended.
-    clear_moved_aside(&swapped.exe);
+    swapped.marker.end(&swapped.installation);
 
-    Ok(Done { said, not_done })
+    Ok(Standing { said, not_done })
 }
 
 /// What a person is told of a daemon left alone because of `why`, `answers` saying whether one is there.
@@ -116,90 +144,34 @@ fn left_alone(why: &str, answers: bool) -> String {
     }
 }
 
-/// Put back what `swapped` replaced and restart the previous daemon, the new one not having been
-/// confirmed on `control_path` because of `why`. `started` says whether the service manager had accepted
-/// to start the new one.
-async fn undo(swapped: &Swapped, control_path: &Path, why: &str, started: bool) -> Failed {
-    let to = swapped.version.to_string();
-    let put_back = swapped
-        .files
-        .put_back(&mut |from, to| std::fs::rename(from, to));
-    let whole = put_back.is_ok();
-    // With a file not put back, which release comes up is not known, and any is better than none.
-    let daemon = match blocking(autostart::restart).await {
-        Ok(()) => {
-            let expected = |version: &str| !whole || version == INSTALLED;
-            answering(control_path, expected, START_PATIENCE).await
-        }
-        // The one running before may never have been stopped.
-        Err(error) => answering(control_path, |version| !whole || version != to, GLANCE)
-            .await
-            .map_err(|_| refused(&error)),
-    };
-
-    Failed {
-        why: undone(&to, why, &put_back, &daemon, started && swapped.newer),
-        say_unchanged: false,
-        code: exit::OTHER,
-    }
+/// Why a daemon that was to be restarted is not there.
+pub(super) struct Silent {
+    /// For a person.
+    pub(super) why: String,
+    /// Whether the service manager accepted to start it, so that it may have run for a while.
+    pub(super) started: bool,
 }
 
-/// What a person is told of the Update to `to` that was not confirmed because of `why`: whether the
-/// previous binaries were `put_back`, and which release's `daemon` answers after that or why none does.
-/// `rewritten` says that a newer daemon may have come up far enough to rewrite Registry records (ADR 0010).
-fn undone(
-    to: &str,
-    why: &str,
-    put_back: &Result<(), String>,
-    daemon: &Result<String, String>,
-    rewritten: bool,
-) -> String {
-    // Why no daemon answers, told once when it is what kept the new one from being confirmed too.
-    let because = |silent: &str| {
-        if silent == why {
-            ", for the same reason".to_owned()
-        } else {
-            format!(": {silent}")
-        }
-    };
-    let mut told = match (put_back, daemon) {
-        (Ok(()), Ok(_)) => format!(
-            "the update to {to} was undone: {why}; the previous binaries are back in place, and the \
-             previous daemon is running"
-        ),
-        (Ok(()), Err(silent)) => format!(
-            "the update to {to} was undone: {why}; the previous binaries are back in place, but the \
-             previous daemon is not running{}",
-            because(silent)
-        ),
-        (Err(kept), Ok(version)) => format!(
-            "the update to {to} failed and could not be undone: {why}; {kept}; the daemon running now \
-             is {version}"
-        ),
-        (Err(kept), Err(silent)) => format!(
-            "the update to {to} failed and could not be undone: {why}; {kept}; no daemon is running{}",
-            because(silent)
-        ),
-    };
-    if rewritten {
-        told.push_str(
-            "; the new daemon may have started far enough that some Roots read as Unavailable \
-             (`store_too_new`) until a later update succeeds",
-        );
-    }
+/// Restart the daemon from the files now in place, wait for one whose version is `expected` to answer on
+/// `control_path`, and return that version.
+pub(super) async fn restarted(
+    control_path: &Path,
+    expected: impl Fn(&str) -> bool,
+) -> Result<String, Silent> {
+    blocking(autostart::restart).await.map_err(|error| Silent {
+        why: format!("the service manager did not restart the daemon: {error}"),
+        started: false,
+    })?;
 
-    told
-}
-
-/// Why the service manager's `error` left no daemon restarted, for a person.
-fn refused(error: &ServiceError) -> String {
-    format!("the service manager did not restart the daemon: {error}")
+    answering(control_path, expected, START_PATIENCE)
+        .await
+        .map_err(|why| Silent { why, started: true })
 }
 
 /// Wait up to `patience` for a daemon whose version is `expected` to answer on `control_path`, and return
 /// that version, or why there was none. One that answers as another version is asked again, as the
 /// previous daemon may still be there for a moment.
-async fn answering(
+pub(super) async fn answering(
     control_path: &Path,
     expected: impl Fn(&str) -> bool,
     patience: Duration,
