@@ -15,6 +15,7 @@
 )]
 pub(crate) mod broken_off;
 pub(crate) mod fixture;
+mod help;
 mod named;
 mod parallel;
 #[cfg(all(
@@ -176,25 +177,6 @@ async fn a_releases_root_that_is_neither_https_nor_a_file_is_refused() {
         &["https:// nor a file://", "nothing was changed"],
     )
     .await;
-}
-
-#[tokio::test]
-async fn the_help_explains_the_default_a_named_release_going_back_and_the_releases_url() {
-    let sandbox = Sandbox::new();
-
-    let run = sandbox.run(&["update", "--help"]).await;
-
-    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
-    let help = text(&run.stdout);
-    for phrase in [
-        "to the latest release",
-        "--version <VERSION>",
-        "Going back to one needs `--yes`: history written in a newer",
-        "KEEPSTER_RELEASES_URL",
-        "`https://` or `file://`",
-    ] {
-        assert!(help.contains(phrase), "{phrase}: {help}");
-    }
 }
 
 #[tokio::test]
