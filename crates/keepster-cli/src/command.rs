@@ -133,10 +133,19 @@ pub enum Command {
     /// left as they are unless a flag below asks, with `--yes`, for them to be erased.
     Uninstall(UninstallArgs),
 
-    /// Install the latest release in place of the running `keepster` and the tray beside it, when it is
-    /// newer, or the release `--version` names. Restarts the daemon when its autostart is installed and
-    /// runs this `keepster`, and the tray when there is one, and undoes the update when the new daemon
-    /// does not come up.
+    /// Update Keepster to the latest release, or to the one `--version` names.
+    ///
+    /// The release is checked against its `SHA256SUMS` and put in place of the running `keepster` and the
+    /// tray beside it; a latest release that is not newer changes nothing. Then the daemon is restarted,
+    /// when its autostart is installed and runs this `keepster`, and the tray, when there is one. When the
+    /// new daemon does not come up, the update is undone.
+    ///
+    /// `--version` may name an older release. Going back to one needs `--yes`: history written in a newer
+    /// store or Segment format stays unreadable to it.
+    ///
+    /// Releases come from the project's GitHub releases. `KEEPSTER_RELEASES_URL` names another place, an
+    /// `https://` or `file://` URL with the same layout: `latest/download/SHA256SUMS` and
+    /// `download/v<version>/<file>`.
     Update(UpdateArgs),
 
     /// Start, stop or inspect the daemon through its service manager.

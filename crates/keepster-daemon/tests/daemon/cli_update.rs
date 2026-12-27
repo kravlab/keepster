@@ -179,6 +179,25 @@ async fn a_releases_root_that_is_neither_https_nor_a_file_is_refused() {
 }
 
 #[tokio::test]
+async fn the_help_explains_the_default_a_named_release_going_back_and_the_releases_url() {
+    let sandbox = Sandbox::new();
+
+    let run = sandbox.run(&["update", "--help"]).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    let help = text(&run.stdout);
+    for phrase in [
+        "to the latest release",
+        "--version <VERSION>",
+        "Going back to one needs `--yes`: history written in a newer",
+        "KEEPSTER_RELEASES_URL",
+        "`https://` or `file://`",
+    ] {
+        assert!(help.contains(phrase), "{phrase}: {help}");
+    }
+}
+
+#[tokio::test]
 async fn an_installation_directory_that_is_not_writable_is_refused_before_anything_is_fetched() {
     // With nothing published, anything fetched first would be what is complained about.
     let sandbox = Sandbox::new();

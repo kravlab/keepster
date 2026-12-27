@@ -46,7 +46,7 @@ irm https://raw.githubusercontent.com/kravlab/keepster/main/scripts/install.ps1 
 The script installs the latest release: it downloads the archive for your platform, checks it against
 `SHA256SUMS`, puts `keepster` and `keepster-tray` in `~/.local/bin` (Windows:
 `%LOCALAPPDATA%\Programs\Keepster`) and runs `keepster install` from there. It leaves `PATH` alone and
-says when that directory is not on it. Running it again upgrades in place.
+says when that directory is not on it. Running it again upgrades in place; see [Updating](#updating).
 
 - `KEEPSTER_VERSION` picks another release and `KEEPSTER_INSTALL_DIR` another directory:
   `curl -LsSf … | KEEPSTER_VERSION=0.1.0 sh`, or on Windows `$env:KEEPSTER_VERSION = '0.1.0'` first.
@@ -67,6 +67,29 @@ says when that directory is not on it. Running it again upgrades in place.
    ```
 
 `keepster uninstall` removes what `install` created; history is erased only when asked with `--yes`.
+
+## Updating
+
+```sh
+keepster update                          # to the latest release, when it is newer
+keepster update --version 0.1.0 --yes    # to a named release, here back to an older one
+```
+
+`keepster update` checks the release against `SHA256SUMS`, replaces the running `keepster` and the
+`keepster-tray` beside it, and restarts the daemon, when it starts at login from there, and the tray, when
+there is one. If the new daemon does not come up, the previous release is put back.
+
+`--version` installs the release it names. Going back to an older one needs `--yes` as well, because
+history written in a newer format stays unreadable to it.
+
+Two other ways stay supported, and both leave the new tray running. Release 0.1.0 has no
+`keepster update`, so use one of them to leave it:
+
+- **Install script**: run it again with the settings and arguments of the first time; without
+  `--no-tray` it installs the tray.
+- **By hand**: move the new `keepster` and `keepster-tray` over the old ones and run `keepster install`.
+  On Windows, first run `keepster service stop` and choose "Quit tray" in the tray's menu, as Windows
+  does not overwrite a running program.
 
 ## Quick start
 
