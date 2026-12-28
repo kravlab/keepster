@@ -12,13 +12,11 @@ use std::time::{Duration, Instant};
 use keepster_api::Status;
 use keepster_cli::{DaemonClient, InstallArgs, ServiceCommand, UninstallArgs, exit};
 use keepster_service::RuntimeDirCleared;
-use keepster_service::autostart::{self, Autostart, tray};
+use keepster_service::autostart::{self, Autostart};
 
-use crate::erasing;
-
-/// How long a daemon the service manager was asked to start has to answer: its start recovers every
-/// Root's index first, which on a large store is not instant.
-const START_PATIENCE: Duration = Duration::from_secs(20);
+use crate::service_manager::{START_PATIENCE, blocking};
+use crate::tray_report::{Said, tray_installed};
+use crate::{erasing, update};
 
 /// What to tell a person whose autostart was never installed.
 const INSTALL_HINT: &str = "run `keepster install`";
@@ -150,8 +148,9 @@ pub(crate) async fn install(args: &InstallArgs, control_path: &Path) -> u8 {
         }
     };
 
-    let tray_exe = tray::beside(&exe);
-    let installed = match blocking(move || autostart::install(&exe)).await {
+    let tray_exe = autostart::tray::beside(&exe);
+    let daemon_exe = exe.clone();
+    let installed = match blocking(move || autostart::install(&daemon_exe)).await {
         Ok(installed) => installed,
         Err(error) => {
             eprintln!("keepster: autostart was not installed: {error}");
@@ -163,8 +162,14 @@ pub(crate) async fn install(args: &InstallArgs, control_path: &Path) -> u8 {
     // tray only shows it. The exit code says that something asked for was not done.
     let mut code = exit::SUCCESS;
     if !args.no_tray {
-        match blocking(move || tray::install(&tray_exe)).await {
-            Ok(installed) => println!("{}", tray_installed(&installed)),
+        match blocking(move || autostart::tray::install(&tray_exe)).await {
+            Ok(installed) => match tray_installed(&installed) {
+                Said::Done(said) => println!("{said}"),
+                Said::NotDone(said) => {
+                    eprintln!("keepster: {said}");
+                    code = exit::OTHER;
+                }
+            },
             Err(error) => {
                 eprintln!("keepster: the tray's autostart was not installed: {error}");
                 code = exit::OTHER;
@@ -198,27 +203,13 @@ pub(crate) async fn install(args: &InstallArgs, control_path: &Path) -> u8 {
         return exit::OTHER;
     }
     println!("the daemon is running, and starts again at every login");
+    // Only now: what an Update kept aside is the way back from a `keepster` whose daemon does not run.
+    update::after_install(&exe);
     if autostart::linger() == autostart::Linger::LogoutGap {
         println!("coverage ends at logout: this platform stops a user's agents when they log out");
     }
 
     code
-}
-
-/// What installing the tray's autostart did, said honestly of a machine with no graphical session now.
-fn tray_installed(installed: &tray::TrayInstalled) -> String {
-    if installed.started {
-        format!(
-            "installed {}; the tray is running, and starts again at every graphical login",
-            installed.entry
-        )
-    } else {
-        format!(
-            "installed {}; there is no graphical session now, so the tray starts at the next \
-             graphical login",
-            installed.entry
-        )
-    }
 }
 
 /// Write the global configuration of a machine without a web UI, only if there is none (ticket 24).
@@ -278,7 +269,7 @@ pub(crate) async fn uninstall(args: &UninstallArgs, control_path: &Path) -> u8 {
     };
     // The tray's goes whatever became of the daemon's: a tray started at login for no daemon shows
     // nothing but its absence.
-    let tray = match blocking(tray::uninstall).await {
+    let tray = match blocking(autostart::tray::uninstall).await {
         Ok(Some(entry)) => {
             println!("removed {entry}; the tray no longer starts at login");
             exit::SUCCESS
@@ -336,20 +327,6 @@ fn runtime_dir_cleared() -> (u8, bool) {
     }
 
     (exit::SUCCESS, false)
-}
-
-/// Run a platform step off the async runtime: each one starts a process and waits for it.
-async fn blocking<T: Send + 'static>(
-    step: impl FnOnce() -> Result<T, autostart::ServiceError> + Send + 'static,
-) -> Result<T, autostart::ServiceError> {
-    tokio::task::spawn_blocking(step)
-        .await
-        .unwrap_or_else(|error| {
-            Err(autostart::ServiceError {
-                step: "run a platform step".to_owned(),
-                detail: error.to_string(),
-            })
-        })
 }
 
 /// What the platform says about the unit, whether a daemon answers, and whether coverage survives
@@ -425,37 +402,5 @@ async fn answers_within(path: &Path, patience: Duration) -> bool {
             return false;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use keepster_service::autostart::tray::TrayInstalled;
-
-    use super::tray_installed;
-
-    #[test]
-    fn a_tray_started_now_is_said_to_be_running() {
-        let said = tray_installed(&TrayInstalled {
-            entry: "/home/u/.config/autostart/keepster-tray.desktop".to_owned(),
-            started: true,
-        });
-
-        assert_eq!(
-            said,
-            "installed /home/u/.config/autostart/keepster-tray.desktop; the tray is running, and \
-             starts again at every graphical login"
-        );
-    }
-
-    #[test]
-    fn without_a_graphical_session_the_install_says_when_the_tray_will_start() {
-        let said = tray_installed(&TrayInstalled {
-            entry: "/home/u/.config/autostart/keepster-tray.desktop".to_owned(),
-            started: false,
-        });
-
-        assert!(said.contains("no graphical session now"), "{said}");
-        assert!(said.contains("next graphical login"), "{said}");
     }
 }

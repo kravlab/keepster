@@ -16,6 +16,14 @@ path = "src/lib.rs"
 name = "keepster"
 path = "src/main.rs"
 
+# A tray standing in for `keepster-tray` in the daemon's own tests of `keepster install` (issue 49): it
+# holds the tray's lock as the tray does, with no session to show anything in. Never released: it is
+# built only with `test-stand-ins`, which `release.yml` never enables.
+[[bin]]
+name = "keepster-stand-in-tray"
+path = "src/bin/keepster-stand-in-tray.rs"
+required-features = ["test-stand-ins"]
+
 [lints]
 workspace = true
 
@@ -24,6 +32,10 @@ workspace = true
 # listener still serves `/v1`, whose clients need no UI, and its default is the same either way (ticket 24).
 default = ["embed-ui"]
 embed-ui = ["dep:keepster-ui"]
+# The stand-in binaries the daemon's own tests run in place of the released ones, never released:
+# `release.yml` builds `-p keepster-daemon` without `--features`, so it never builds them, and the merge
+# gate's `--all-features` runs the tests that need them.
+test-stand-ins = []
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -48,6 +60,26 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "json", "registry"] }
 utoipa = { version = "5.5.0", default-features = false, features = ["macros"] }
 utoipa-axum = "0.2.0"
+# `keepster update` (ADR 0015): run by the CLI in this binary, never by the daemon, which fetches nothing.
+# rustls runs on ring, so no aws-lc-rs enters the graph, and trusts the machine's own root certificates:
+# a bundled set of roots carries a licence `deny.toml` does not allow.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+# The release's version against this build's, and its archive against its `SHA256SUMS` line.
+semver = { version = "1.0.28", features = ["serde"] }
+sha2 = "0.11.0"
+# The download and what is unpacked from it, outside the installation directory until they are checked.
+tempfile = "3.27.0"
+# The release archives: `.tar.xz` everywhere but Windows, whose `.zip` is below. All are compiled into
+# the tests, so both readers are tested on every platform.
+tar = { version = "0.4.47", default-features = false }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
+
+# 7.3 rather than the newest: 9 needs a newer Rust than the workspace's floor. `deflate` alone would
+# bring Zopfli, whose licence `deny.toml` does not allow.
+[target.'cfg(windows)'.dependencies]
+zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib"] }
 
 [build-dependencies]
 vergen-gitcl = { version = "1.0.8", features = ["build"] }
@@ -58,5 +90,6 @@ keepster-path = { workspace = true, features = ["test-util"] }
 keepster-testkit.workspace = true
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 serde_json = "1.0.151"
-tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["io-util", "process"] }
+# The reader of the Windows release's `.zip` is compiled into the tests of every platform.
+zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib"] }

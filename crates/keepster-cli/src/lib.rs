@@ -37,7 +37,7 @@ pub use command::{
     ForgetArgs, GrepArgs, InstallArgs, JobArgs, LogArgs, LogLevelArgs, MaintainArgs, MoveArgs,
     MuteArgs, PinArgs, PinsArgs, PreviewArgs, PurgeArgs, ReconcileArgs, ResolutionArgs,
     RestoreArgs, ServiceCommand, SnapshotArgs, StatusArgs, TokenCommand, UiArgs, UiCommand,
-    UninstallArgs, UnpinArgs, UnwatchArgs, WatchArgs,
+    UninstallArgs, UnpinArgs, UnwatchArgs, UpdateArgs, WatchArgs,
 };
 pub use config::config;
 pub use diff::diff;
@@ -84,6 +84,10 @@ pub mod exit {
     /// `status` found every Root watched, and no `git` maintenance can run with (ticket 11) — or a
     /// Maintenance Pass was asked for without one.
     pub const MAINTENANCE_UNAVAILABLE: u8 = 11;
+    /// The command was ended by an interrupt, reported as a shell does: 128 and the signal's number.
+    pub const INTERRUPTED: u8 = 130;
+    /// The command was ended by SIGTERM, reported the same way.
+    pub const TERMINATED: u8 = 143;
     /// Anything else, deliberately narrow.
     pub const OTHER: u8 = 1;
 }

@@ -1,8 +1,9 @@
-//! Consent to an irreversible operation, given apart from selecting it: one mistyped flag must not
-//! erase history (ticket 27).
+//! Consent to an operation that needs `--yes`, because it erases history or leaves it unreadable,
+//! given apart from selecting it: one mistyped flag must not cost history (ticket 27).
 
-/// The refusal an erasing meets without `--yes`. `what` says what it would have erased; the rest reads
-/// the same for every command that erases (ticket 68), so a person meets one way to consent.
+/// The refusal such an operation meets without `--yes`. `what` says what it would have done to the
+/// history; the rest reads the same for every command that needs consent (ticket 68), so a person meets
+/// one way to give it.
 pub fn refusal(what: &str) -> String {
     format!("{what}; nothing was changed. Pass --yes as well to confirm")
 }

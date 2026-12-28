@@ -12,7 +12,10 @@ use keepster_daemon::DaemonConfig;
 
 mod diagnose;
 mod erasing;
+mod service_manager;
 mod supervised;
+mod tray_report;
+mod update;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -23,6 +26,10 @@ async fn main() -> ExitCode {
         .clone()
         .or_else(keepster_service::default_control_path)
     else {
+        // An Update reaches a daemon only to confirm one it restarted, and says itself when it cannot.
+        if let Command::Update(args) = &cli.command {
+            return ExitCode::from(update::update(args, None).await);
+        }
         eprintln!(
             "keepster: this platform has no per-user runtime directory; pass --control-path <PATH>"
         );
@@ -39,6 +46,7 @@ async fn main() -> ExitCode {
             Command::Daemon
             | Command::Install(_)
             | Command::Uninstall(_)
+            | Command::Update(_)
             | Command::Service(_)
             | Command::Diagnose(_) => {}
             Command::Status(_) => {
@@ -102,6 +110,7 @@ async fn main() -> ExitCode {
         Command::Ui(args) => keepster_cli::ui(args, &control_path).await,
         Command::Install(args) => supervised::install(args, &control_path).await,
         Command::Uninstall(args) => supervised::uninstall(args, &control_path).await,
+        Command::Update(args) => update::update(args, Some(&control_path)).await,
         Command::Service(command) => supervised::service(command, &control_path).await,
         Command::LogLevel(args) => keepster_cli::log_level(args, &control_path).await,
         Command::Mute(args) => keepster_cli::mute(args, &control_path).await,
@@ -202,7 +211,7 @@ async fn run_daemon(
 ///
 /// Either way the stop sequence follows: drain the capture in flight, then flush every pending debounce
 /// window (ticket 05). Task Scheduler ends a task outright, which the store survives as it survives any
-/// kill.
+/// kill. An Update is stopped by the same signals, in its own way.
 struct StopSignals {
     #[cfg(unix)]
     terminate: tokio::signal::unix::Signal,
@@ -217,18 +226,41 @@ impl StopSignals {
         })
     }
 
-    /// Wait until a stop is asked for.
+    /// Wait until a stop is asked for, and return what asked for it. An interrupt is taken over when the
+    /// wait begins.
     #[cfg(unix)]
-    async fn requested(mut self) -> std::io::Result<()> {
+    async fn requested(mut self) -> std::io::Result<StopSignal> {
         tokio::select! {
-            interrupted = tokio::signal::ctrl_c() => interrupted,
-            _ = self.terminate.recv() => Ok(()),
+            interrupted = tokio::signal::ctrl_c() => interrupted.map(|()| StopSignal::Interrupt),
+            _ = self.terminate.recv() => Ok(StopSignal::Terminate),
         }
     }
 
     #[cfg(not(unix))]
-    async fn requested(self) -> std::io::Result<()> {
-        tokio::signal::ctrl_c().await
+    async fn requested(self) -> std::io::Result<StopSignal> {
+        tokio::signal::ctrl_c()
+            .await
+            .map(|()| StopSignal::Interrupt)
+    }
+}
+
+/// One of [`StopSignals`].
+enum StopSignal {
+    /// SIGINT, or Ctrl-C on Windows.
+    Interrupt,
+    /// SIGTERM.
+    #[cfg(unix)]
+    Terminate,
+}
+
+impl StopSignal {
+    /// The exit code of a command this ended, as a shell reports one: 128 and the signal's number.
+    fn exit_code(&self) -> u8 {
+        match self {
+            Self::Interrupt => exit::INTERRUPTED,
+            #[cfg(unix)]
+            Self::Terminate => exit::TERMINATED,
+        }
     }
 }
 

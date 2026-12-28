@@ -15,7 +15,7 @@
 //! each platform, and [`host`] names the machine any report was made on, while [`skips`] finds a test
 //! that prints a skip instead (ticket 70). [`conformance`] records what the operating system's watcher
 //! delivers for each documented class of change, and [`coverage`] which crate no test reaches, both
-//! gating nothing.
+//! gating nothing. [`release`] fakes a GitHub release for the tests of `keepster update`.
 
 pub mod bulk;
 pub mod conformance;
@@ -26,7 +26,9 @@ pub mod host;
 pub mod lines;
 mod loopback;
 pub mod platform;
+pub mod release;
 pub mod report;
+mod setup;
 pub mod skips;
 pub mod thresholds;
 pub mod tripwire;
@@ -41,7 +43,8 @@ use std::time::Duration;
 pub use volumes::FakeVolumes;
 
 use keepster_cli::{DaemonClient, EventStream, Response};
-use keepster_daemon::{DaemonConfig, RunningDaemon};
+use keepster_daemon::RunningDaemon;
+use setup::{control_path, daemon_config, resolved};
 use tempfile::TempDir;
 
 /// The identity of the volume every path a harness hands out is on, unless a test mounts another.
@@ -473,63 +476,6 @@ impl Harness {
     /// `POST` JSON to the given path and parse the answer, requiring success.
     pub async fn post_json(&self, path: &str, body: &serde_json::Value) -> serde_json::Value {
         json_body("POST", path, self.post(path, body).await)
-    }
-}
-
-/// How a test's daemon over `base` is started.
-fn daemon_config(base: &Path, options: &Options) -> DaemonConfig {
-    DaemonConfig {
-        control_path: control_path(base),
-        runtime_dir: base.to_path_buf(),
-        // Any free port: tests run in parallel, and a fixed one would be taken by the first.
-        loopback_port: Some(0),
-        store_base: base.join("store"),
-        config_path: Some(base.join("config.toml")),
-        watch_ceiling: options.watch_ceiling,
-        retry_after: options.retry_after,
-        housekeeping: options.housekeeping,
-        volumes: Some(Arc::clone(&options.volumes) as Arc<dyn keepster_daemon::Volumes>),
-        // The log is the process's, and a test process runs many daemons: none writes a file.
-        log: None,
-    }
-}
-
-/// `path` with every link resolved, where the platform's paths allow it.
-///
-/// On Windows, canonicalising yields a verbatim `\\?\` path that much of the toolchain does not accept,
-/// and the temporary directory there is no link, so it is used as it is.
-fn resolved(path: &Path) -> PathBuf {
-    #[cfg(unix)]
-    {
-        path.canonicalize()
-            .expect("the temporary directory resolves")
-    }
-
-    #[cfg(not(unix))]
-    {
-        path.to_path_buf()
-    }
-}
-
-/// The control channel for a daemon whose state lives in `base`.
-///
-/// A socket file on Unix, kept short because `sun_path` holds 104 bytes on macOS and 108 on Linux; a
-/// named pipe on Windows, where a control channel is not a file and must be named `\\.\pipe\…`. The pipe
-/// takes the temporary directory's own unique name, so parallel tests never share one, and a restart
-/// over the same directory reuses it.
-fn control_path(base: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let unique = base
-            .file_name()
-            .expect("a temporary directory has a name")
-            .to_string_lossy();
-        PathBuf::from(format!(r"\\.\pipe\keepster-test-{unique}"))
-    }
-
-    #[cfg(not(windows))]
-    {
-        base.join("d.sock")
     }
 }
 

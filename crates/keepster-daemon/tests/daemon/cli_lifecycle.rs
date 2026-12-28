@@ -13,10 +13,12 @@ use keepster_cli::DaemonClient;
 use serde_json::Value;
 use tempfile::TempDir;
 
+use crate::jobs::wait_until_runnable;
+
 const KEEPSTER: &str = env!("CARGO_BIN_EXE_keepster");
 
 /// Long enough for a loaded CI runner; each wait ends as soon as what it waits for happens.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 
 /// One user's worth of per-user directories, none of them the machine's own.
 pub(crate) struct Sandbox {
@@ -101,8 +103,14 @@ impl Sandbox {
     /// `keepster` with this sandbox's environment, no `--control-path`, and no session bus to reach —
     /// so a service manager it asks is the sandbox's, which does not exist.
     pub(crate) fn command(&self, args: &[&str]) -> tokio::process::Command {
+        self.command_of(Path::new(KEEPSTER), args)
+    }
+
+    /// `program` with this sandbox's environment, as [`Sandbox::command`] runs `keepster`: a copy of
+    /// `keepster` installed into the sandbox, or a process standing in for the tray (issue 49).
+    pub(crate) fn command_of(&self, program: &Path, args: &[&str]) -> tokio::process::Command {
         let base = self.base();
-        let mut command = tokio::process::Command::new(KEEPSTER);
+        let mut command = tokio::process::Command::new(program);
         command
             .args(args)
             .env("XDG_RUNTIME_DIR", base.join("r"))
@@ -193,6 +201,15 @@ pub(crate) fn signal(pid: u32, signal: &str) {
         .status()
         .expect("kill runs");
     assert!(sent.success(), "kill -{signal} {pid}");
+}
+
+/// Put a copy of the executable `from` at `to`, by a rename so that nothing runs a half-written
+/// file, and wait until it can be run.
+pub(crate) fn install_copy(from: &Path, to: &Path) {
+    let copied = to.with_extension("new");
+    std::fs::copy(from, &copied).expect("a copy");
+    std::fs::rename(&copied, to).expect("in place");
+    wait_until_runnable(to);
 }
 
 async fn register(sandbox: &Sandbox, project: &Path) -> String {

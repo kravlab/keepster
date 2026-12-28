@@ -17,6 +17,7 @@ mod cli_service;
 mod cli_status;
 mod cli_ui;
 mod cli_uninstall;
+mod cli_update;
 mod configuration;
 mod diagnostics;
 mod diff;

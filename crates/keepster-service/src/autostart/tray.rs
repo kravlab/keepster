@@ -6,6 +6,21 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+mod replace;
+mod restart;
+mod start;
+
+pub use super::program::{desktop_entry_program, run_command_program, tray_agent_program};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use replace::left_without_session;
+#[cfg(any(target_os = "linux", windows))]
+use replace::replace_running_tray;
+pub use replace::{END_PATIENCE, TrayEnded, TrayNotEnded, end_running};
+pub use restart::{TrayRestart, restart};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use start::spawn_detached;
+pub use start::{TrayInstalled, TrayStart};
+
 /// The tray's binary, beside `keepster`.
 pub const BINARY: &str = "keepster-tray";
 
@@ -136,44 +151,7 @@ pub fn aqua_session(managername: &str) -> bool {
     managername.trim() == "Aqua"
 }
 
-/// What installing the tray's autostart did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrayInstalled {
-    /// What was written, for a person: the entry's file, or the registry value.
-    pub entry: String,
-    /// Whether the tray was started now. `false` where there is no graphical session to show it in: it
-    /// starts at the next graphical login instead.
-    pub started: bool,
-}
-
-/// Start `tray` on its own, outliving the command that started it, with nothing of the terminal's.
-#[cfg(any(target_os = "linux", windows))]
-fn spawn_detached(tray: &Path) -> std::io::Result<()> {
-    use std::process::{Command, Stdio};
-
-    let mut command = Command::new(tray);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // A group of its own, so the hang-up that ends the shell's jobs when its terminal closes does not
-        // reach it.
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
-
-    command.spawn().map(drop)
-}
-
-/// `tray`, or the refusal to install an autostart entry for a tray that is not there.
+/// `tray`, or the refusal to install or start a tray that is not there.
 fn existing(tray: &Path) -> Result<(), super::ServiceError> {
     if tray.is_file() {
         return Ok(());
@@ -185,7 +163,7 @@ fn existing(tray: &Path) -> Result<(), super::ServiceError> {
     ))
 }
 
-pub use platform::{entry_location, install, uninstall};
+pub use platform::{entry_location, install, installed_program, uninstall};
 
 /// Linux: an XDG autostart entry.
 #[cfg(target_os = "linux")]
@@ -199,8 +177,19 @@ mod platform {
             .map(|config| config.join("autostart").join(DESKTOP_FILE))
     }
 
+    /// The tray the autostart entry starts, or `None` when there is no entry to read or
+    /// [`desktop_entry_program`] cannot tell.
+    pub fn installed_program() -> Option<PathBuf> {
+        desktop_entry_program(&std::fs::read(entry_location()?).ok()?)
+    }
+
+    /// Whether this command runs inside a graphical session, by the displays its environment names.
+    pub(super) fn in_graphical_session() -> bool {
+        graphical_session_in(|name| std::env::var_os(name))
+    }
+
     /// Write the autostart entry, and start the tray now when there is a graphical session to show it
-    /// in.
+    /// in, ending the tray already running there first.
     pub fn install(tray: &Path) -> Result<TrayInstalled, ServiceError> {
         existing(tray)?;
         let entry = entry_location().ok_or_else(|| {
@@ -214,20 +203,19 @@ mod platform {
             &entry,
             desktop_entry(tray).as_bytes(),
         )?;
-        let started = graphical_session_in(|name| std::env::var_os(name));
-        if started {
-            if let Err(error) = spawn_detached(tray) {
-                let _ = remove_file(&entry);
-                return Err(ServiceError::new(
-                    "start the tray",
-                    format!("{}: {error}", tray.display()),
-                ));
-            }
-        }
+        let start = if in_graphical_session() {
+            replace_running_tray(|| {
+                spawn_detached(tray).inspect_err(|_| {
+                    let _ = remove_file(&entry);
+                })
+            })?
+        } else {
+            left_without_session()
+        };
 
         Ok(TrayInstalled {
             entry: entry.display().to_string(),
-            started,
+            start,
         })
     }
 
@@ -256,8 +244,9 @@ mod platform {
 /// macOS: a LaunchAgent limited to the graphical session.
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::super::platform::{reload_agent, unload_agent};
+    use super::super::platform::unload_agent;
     use super::super::{ServiceError, remove_file, write_file};
+    use super::replace::replace_through_agent;
     use super::*;
 
     /// Where the tray's LaunchAgent is, or would be.
@@ -269,8 +258,14 @@ mod platform {
         })
     }
 
+    /// The tray the agent starts, or `None` when there is no agent to read or [`tray_agent_program`]
+    /// cannot tell.
+    pub fn installed_program() -> Option<PathBuf> {
+        tray_agent_program(&std::fs::read(entry_location()?).ok()?)
+    }
+
     /// Whether this command runs inside a login at the screen, by what launchd says it manages.
-    fn in_aqua() -> bool {
+    pub(super) fn in_graphical_session() -> bool {
         std::process::Command::new("launchctl")
             .arg("managername")
             .stdin(std::process::Stdio::null())
@@ -281,7 +276,11 @@ mod platform {
     }
 
     /// Write the agent, and load it — which starts the tray — when there is an Aqua session to load it
-    /// in. Without one, launchd loads it at the next login at the screen.
+    /// in, ending the tray already running there first. Without one, or without a per-user runtime
+    /// directory, it is not loaded here: launchd loads it at the next login at the screen.
+    ///
+    /// [`replace_through_agent`] does both: the agent an earlier install loaded is unloaded first, and the
+    /// one written is loaded even when the tray already running will not end.
     pub fn install(tray: &Path) -> Result<TrayInstalled, ServiceError> {
         existing(tray)?;
         let plist = entry_location().ok_or_else(|| {
@@ -293,17 +292,17 @@ mod platform {
             launch_agent(tray).as_bytes(),
         )?;
         let plist_text = plist.to_string_lossy().into_owned();
-        let started = in_aqua();
-        if started {
-            if let Err(error) = reload_agent(LAUNCH_AGENT, &plist_text) {
+        let start = if in_graphical_session() {
+            replace_through_agent(&plist_text).inspect_err(|_| {
                 let _ = remove_file(&plist);
-                return Err(error);
-            }
-        }
+            })?
+        } else {
+            left_without_session()
+        };
 
         Ok(TrayInstalled {
             entry: plist_text,
-            started,
+            start,
         })
     }
 
@@ -357,8 +356,15 @@ mod platform {
         )))
     }
 
-    /// Write the Start-menu shortcut and the `Run` value, then start the tray now. The shortcut comes
-    /// first, so that the tray started finds it and can show toasts from its first alarm.
+    /// The tray the `Run` value starts, or `None` when there is no value of text to read or
+    /// [`run_command_program`] cannot tell.
+    pub fn installed_program() -> Option<PathBuf> {
+        run_command_program(&crate::windows::run_value_text(RUN_VALUE)?)
+    }
+
+    /// Write the Start-menu shortcut and the `Run` value, then end the tray already running and start
+    /// the new one now. The shortcut comes first, so that the tray started finds it and can show toasts
+    /// from its first alarm.
     ///
     /// No graphical session is looked for: the `Run` key is read at an interactive logon, and a person
     /// running `keepster` on Windows is, short of an SSH login, in one.
@@ -382,17 +388,13 @@ mod platform {
                 error.to_string(),
             ));
         }
-        if let Err(error) = spawn_detached(tray) {
-            undo();
-            return Err(ServiceError::new(
-                "start the tray",
-                format!("{}: {error}", tray.display()),
-            ));
-        }
+        // The `Run` value and the shortcut stay when a running tray is not ended: the next logon starts
+        // the new one.
+        let start = replace_running_tray(|| spawn_detached(tray).inspect_err(|_| undo()))?;
 
         Ok(TrayInstalled {
             entry: entries(&shortcut),
-            started: true,
+            start,
         })
     }
 
@@ -432,6 +434,11 @@ mod platform {
     const UNSUPPORTED: &str = "this platform has no session Keepster can start a tray in";
 
     pub fn entry_location() -> Option<PathBuf> {
+        None
+    }
+
+    /// Always `None`: with no session to start a tray in there is no entry whose program could be read.
+    pub fn installed_program() -> Option<PathBuf> {
         None
     }
 
