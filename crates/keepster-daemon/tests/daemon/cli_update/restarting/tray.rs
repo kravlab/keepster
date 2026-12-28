@@ -2,9 +2,12 @@
 
 #[cfg(target_os = "linux")]
 use keepster_service::autostart::tray::desktop_entry;
+#[cfg(target_os = "linux")]
 use keepster_service::{PidLockHolder, pid_lock_holder};
 
-use super::{Installation, assert_new, output};
+#[cfg(target_os = "linux")]
+use super::output;
+use super::{Installation, assert_new};
 use crate::cli_lifecycle::Sandbox;
 use crate::cli_service::text;
 use crate::cli_service::tray_replacement::{STAND_IN_TRAY, new_tray, old_tray, started, tray_lock};
