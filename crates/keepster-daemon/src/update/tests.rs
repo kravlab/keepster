@@ -262,11 +262,7 @@ fn an_update_already_interrupted_writes_nothing_into_the_installation_directory(
 #[test]
 fn a_failure_ends_by_saying_nothing_was_changed_only_when_that_is_true() {
     let refused = Failed::from("no release build".to_owned());
-    let halfway = Failed {
-        why: "the previous keepster is at a".to_owned(),
-        say_unchanged: false,
-        code: exit::OTHER,
-    };
+    let halfway = Failed::told_as_is("the previous keepster is at a".to_owned(), exit::OTHER);
 
     assert_eq!(
         complaint(&refused),

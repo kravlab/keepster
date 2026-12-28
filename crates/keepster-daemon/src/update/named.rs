@@ -41,11 +41,7 @@ pub(super) fn wanted(
              store or Segment format stays unreadable to it"
         );
         if !consented {
-            return Err(Failed {
-                why: consent::refusal(&warning),
-                say_unchanged: false,
-                code: exit::USAGE,
-            });
+            return Err(Failed::told_as_is(consent::refusal(&warning), exit::USAGE));
         }
         eprintln!("keepster: {warning}");
     }

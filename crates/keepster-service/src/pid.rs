@@ -1,6 +1,7 @@
 //! The single-instance authority: an OS lock on `daemon.pid`, held for the daemon's whole life
 //! (ticket 05), and on `tray.pid` for the tray's (ticket 67). The pid written inside is for a person to
-//! read; the lock, not the content, decides.
+//! read; the lock, not the content, decides. [`lock_file`] also locks the marker of `keepster update`,
+//! which holds no pid.
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -49,24 +50,24 @@ pub struct PidLock {
 
 /// Why the lock was not taken.
 #[derive(Debug)]
-pub enum PidLockError {
-    /// Another process holds it: a daemon is running, and this is its pid, if it had written one yet.
+pub enum LockError {
+    /// Another process holds it, and this is the pid the file names, if it names one.
     Held {
-        /// What the live daemon wrote into the file.
+        /// What the file says, where that is a pid: a pid file's holder writes its own there.
         pid: Option<Pid>,
     },
     /// The file could not be opened, locked or written.
     Io(io::Error),
 }
 
-impl From<io::Error> for PidLockError {
+impl From<io::Error> for LockError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
 }
 
 /// Take the lock on the pid file at `path`, without waiting, and write this process's pid into it.
-pub fn lock_pid_file(path: &Path) -> Result<PidLock, PidLockError> {
+pub fn lock_pid_file(path: &Path) -> Result<PidLock, LockError> {
     if let Some(directory) = path.parent() {
         crate::create_private_dir(directory)?;
     }
@@ -151,8 +152,8 @@ pub fn pid_lock_holder(path: &Path) -> PidLockHolder {
     }
     match open_locked(path) {
         Ok(_) => PidLockHolder::Free,
-        Err(PidLockError::Held { pid }) => PidLockHolder::Held { pid },
-        Err(PidLockError::Io(_)) => PidLockHolder::Held { pid: None },
+        Err(LockError::Held { pid }) => PidLockHolder::Held { pid },
+        Err(LockError::Io(_)) => PidLockHolder::Held { pid: None },
     }
 }
 
@@ -161,7 +162,7 @@ pub fn pid_lock_holder(path: &Path) -> PidLockHolder {
 ///
 /// For a file whose holder may remove it (`keepster update`'s marker), unlike a pid file: a lock on a
 /// file that was removed between its opening and its locking keeps nobody out, so it is taken again.
-pub fn lock_file(path: &Path) -> Result<File, PidLockError> {
+pub fn lock_file(path: &Path) -> Result<File, LockError> {
     loop {
         let file = open_locked(path)?;
         if leads_to(path, &file)? {
@@ -189,14 +190,14 @@ fn leads_to(_path: &Path, _file: &File) -> io::Result<bool> {
     Ok(true)
 }
 
-/// The pid a live daemon wrote, for naming it: `None` for none, or for anything that is no pid, 0
+/// The pid a lock's holder wrote, for naming it: `None` for none, or for anything that is no pid, 0
 /// among them.
 fn written_pid(path: &Path) -> Option<Pid> {
     Pid::new(std::fs::read_to_string(path).ok()?.trim().parse().ok()?)
 }
 
 #[cfg(unix)]
-fn open_locked(path: &Path) -> Result<File, PidLockError> {
+fn open_locked(path: &Path) -> Result<File, LockError> {
     use std::os::unix::fs::OpenOptionsExt;
 
     use rustix::fs::{FlockOperation, flock};
@@ -211,17 +212,17 @@ fn open_locked(path: &Path) -> Result<File, PidLockError> {
         .open(path)?;
     match flock(&file, FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => Ok(file),
-        Err(error) if error == Errno::WOULDBLOCK => Err(PidLockError::Held {
+        Err(error) if error == Errno::WOULDBLOCK => Err(LockError::Held {
             pid: written_pid(path),
         }),
-        Err(error) => Err(PidLockError::Io(error.into())),
+        Err(error) => Err(LockError::Io(error.into())),
     }
 }
 
 /// On Windows the lock is the file's share mode: opened for writing and shared for reading alone, no
 /// other process can open it for writing while this handle lives — and anyone may still read the pid.
 #[cfg(windows)]
-fn open_locked(path: &Path) -> Result<File, PidLockError> {
+fn open_locked(path: &Path) -> Result<File, LockError> {
     use std::os::windows::fs::OpenOptionsExt;
 
     use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
@@ -238,10 +239,10 @@ fn open_locked(path: &Path) -> Result<File, PidLockError> {
         Ok(file) => Ok(file),
         // Another handle holds the file without sharing it for writing.
         Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
-            Err(PidLockError::Held {
+            Err(LockError::Held {
                 pid: written_pid(path),
             })
         }
-        Err(error) => Err(PidLockError::Io(error)),
+        Err(error) => Err(LockError::Io(error)),
     }
 }

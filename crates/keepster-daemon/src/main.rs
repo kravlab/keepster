@@ -12,7 +12,9 @@ use keepster_daemon::DaemonConfig;
 
 mod diagnose;
 mod erasing;
+mod service_manager;
 mod supervised;
+mod tray_report;
 mod update;
 
 #[tokio::main]
@@ -255,9 +257,9 @@ impl StopSignal {
     /// The exit code of a command this ended, as a shell reports one: 128 and the signal's number.
     fn exit_code(&self) -> u8 {
         match self {
-            Self::Interrupt => 130,
+            Self::Interrupt => exit::INTERRUPTED,
             #[cfg(unix)]
-            Self::Terminate => 143,
+            Self::Terminate => exit::TERMINATED,
         }
     }
 }

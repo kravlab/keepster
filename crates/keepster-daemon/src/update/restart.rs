@@ -10,8 +10,8 @@ use keepster_service::autostart::{self, Autostart};
 
 use super::undo::undo;
 use super::{Failed, Swapped};
-use crate::supervised::tray::{Said, tray_updated};
-use crate::supervised::{START_PATIENCE, blocking};
+use crate::service_manager::{START_PATIENCE, blocking};
+use crate::tray_report::{Said, tray_updated};
 
 #[cfg(test)]
 mod tests;
@@ -78,10 +78,30 @@ fn runs_another(program: &Path, exe: &Path) -> bool {
 
 /// Why the daemon is not this installation's, `program` being what its autostart runs, for a person.
 pub(super) fn another_installations(program: &Path) -> String {
+    autostart_runs_another("daemon", program)
+}
+
+/// Why `part` of Keepster is not this installation's, `program` being what its autostart runs, for a
+/// person.
+fn autostart_runs_another(part: &str, program: &Path) -> String {
     format!(
-        "the daemon's autostart runs another Keepster, {}",
+        "the {part}'s autostart runs another Keepster, {}",
         program.display()
     )
+}
+
+/// What an Update does with the tray of the installation whose tray is at `tray`, and what a person is told
+/// of it. One whose autostart runs another tray is another installation's: no tray is ended or started,
+/// whichever holds the tray's lock. Where the program cannot be told, or there is no autostart entry, the
+/// tray is taken for this installation's.
+fn tray_replaced(tray: &Path) -> Said {
+    match autostart::tray::installed_program().filter(|program| runs_another(program, tray)) {
+        Some(program) => Said::Done(format!(
+            "{}, so no tray was ended or started",
+            autostart_runs_another("tray", &program)
+        )),
+        None => tray_updated(&autostart::tray::restart(tray)),
+    }
 }
 
 /// What a person is told of an Update that stands.
@@ -97,7 +117,8 @@ pub(super) struct Standing {
 /// is not touched before the daemon is confirmed, so an Update that is undone has left it alone. What a
 /// person is told of one that stands begins with `done`.
 pub(super) async fn finish(swapped: Swapped, done: &str) -> Result<Standing, Failed> {
-    let to = &swapped.record.to;
+    // As text, which is how a daemon names its version.
+    let to = swapped.record.to.to_string();
     let daemon_said = match &swapped.daemon {
         Daemon::Supervised(control_path) => {
             if let Err(silent) = restarted(control_path, |version| version == to).await {
@@ -122,7 +143,11 @@ pub(super) async fn finish(swapped: Swapped, done: &str) -> Result<Standing, Fai
     let mut said = format!("{done}\n{daemon_said}");
     let tray = swapped.installation.tray();
     let mut not_done = Vec::new();
-    match tray_updated(&blocking(move || autostart::tray::restart(&tray)).await) {
+    let tray_said = blocking(move || Ok(tray_replaced(&tray)))
+        .await
+        // Only a step that stopped unexpectedly comes to this.
+        .unwrap_or_else(|error| tray_updated(&Err(error)));
+    match tray_said {
         Said::Done(tray) => said.push_str(&format!("\n{tray}")),
         Said::NotDone(tray) => not_done.push(tray),
     }

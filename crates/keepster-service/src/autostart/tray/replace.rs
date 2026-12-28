@@ -86,6 +86,23 @@ pub(super) fn tray_lock() -> Option<std::path::PathBuf> {
     crate::default_runtime_dir().map(|runtime| runtime.join(crate::TRAY_PID_FILE))
 }
 
+/// Whether a tray holds the lock at `lock`.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) fn tray_runs(lock: &Path) -> bool {
+    crate::pid_lock_holder(lock) != PidLockHolder::Free
+}
+
+/// What installing comes to without a graphical session: nothing is ended or started, and whether a tray
+/// runs on is read from its lock. Without a per-user runtime directory there is none to look at.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn left_without_session() -> super::TrayStart {
+    tray_lock().map_or(super::TrayStart::RunningUnknown, |lock| {
+        super::TrayStart::NextLogin {
+            running: tray_runs(&lock),
+        }
+    })
+}
+
 /// End the tray holding `lock`, if any, waiting [`END_PATIENCE`].
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn end_running_tray(lock: &Path) -> Result<(), TrayNotEnded> {

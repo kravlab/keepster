@@ -9,7 +9,7 @@ use semver::Version;
 use super::installation::{Identity, Installation};
 use super::interrupt::Attempt;
 use super::marker::{Marker, Phase, Record};
-use super::replace::Replaced;
+use super::replace::{Replaced, rename_file};
 use super::restart::{self, Daemon, Standing};
 use super::{Failed, INSTALLED, Swapped, undo};
 
@@ -28,13 +28,13 @@ enum Left {
 impl Left {
     /// What is left in `installation` of the Update `record` is of, whose previous files are `replaced`.
     fn of(record: &Record, installation: &Installation, replaced: &Replaced) -> Self {
-        let is_new = record.to == INSTALLED;
+        let is_new = is_installed(&record.to);
         // Without the previous `keepster` there is no way back from the new one, and an Update never
         // removes it before it is done.
         let stale = if is_new {
             !installation.has_previous_in(replaced)
         } else {
-            record.from != INSTALLED
+            !is_installed(&record.from)
         };
         if stale {
             return Self::Stale;
@@ -48,12 +48,17 @@ impl Left {
     }
 }
 
+/// Whether `version` is this build's, build metadata included.
+fn is_installed(version: &Version) -> bool {
+    Version::parse(INSTALLED).is_ok_and(|installed| installed == *version)
+}
+
 /// What [`recover`] did, or left to do.
 pub(super) enum Recovered {
     /// Nothing of an earlier Update is left, and the installed `keepster` is this file.
     Clear(Identity),
     /// An Update whose daemon is to be restarted, by [`finish`].
-    Unfinished(Swapped),
+    Unfinished(Box<Swapped>),
 }
 
 /// See to the Update of `installation` that a marker there tells of, if there is one, as far as no daemon
@@ -77,24 +82,23 @@ pub(super) fn recover(
         Left::Replaced | Left::PartlyUndone => {
             // As the Update itself, it is seen to its end from here on whatever interrupts it.
             attempt.begin_replacing()?;
-            Ok(Recovered::Unfinished(Swapped {
+            Ok(Recovered::Unfinished(Box::new(Swapped {
                 record,
                 installation: installation.clone(),
                 files,
                 daemon: daemon.clone(),
                 marker,
-            }))
+            })))
         }
         Left::PartlyReplaced => attempt.uninterrupted(|| {
             let Record { from, to, .. } = &record;
             let broken_off = format!("the update from {from} to {to} that was broken off");
             files
-                .put_back(&mut |from, to| std::fs::rename(from, to))
+                .put_back(&mut rename_file)
                 // The marker stays, with what is still kept aside, for the next run to try again.
-                .map_err(|kept| Failed {
-                    why: format!("{broken_off} could not be undone: {kept}"),
-                    say_unchanged: false,
-                    code: exit::OTHER,
+                .map_err(|kept| {
+                    let why = format!("{broken_off} could not be undone: {kept}");
+                    Failed::told_as_is(why, exit::OTHER)
                 })?;
             if !files.is_empty() {
                 println!("{broken_off} was undone: the previous files are back in place");
@@ -126,7 +130,7 @@ pub(super) async fn finish(swapped: Swapped, named: Option<Version>) -> Result<S
     standing
         .said
         .push_str("\nrun `keepster update` again to look for a newer release");
-    if let Some(named) = named.filter(|named| named.to_string() != to) {
+    if let Some(named) = named.filter(|named| *named != to) {
         standing.not_done.push(format!(
             "Keepster {named} was not installed; run `keepster update --version {named}` again"
         ));

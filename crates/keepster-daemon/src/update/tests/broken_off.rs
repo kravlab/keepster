@@ -17,8 +17,8 @@ impl Fixture {
     /// Leave the marker of an Update `from` a version `to` another.
     fn leave_marker(&self, from: &str, to: &str) {
         let record = Record {
-            from: from.to_owned(),
-            to: to.to_owned(),
+            from: from.parse().expect("a version"),
+            to: to.parse().expect("a version"),
             newer: true,
             suffix: "0123456789abcdef".to_owned(),
             phase: Phase::Replacing,

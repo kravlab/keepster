@@ -1,7 +1,11 @@
-//! The program in a daemon's definition: how its path is written into one, and read back out of it.
+//! The program in a definition: how the daemon's path is written into one, and read back out of it. The
+//! tray's definitions are read in `tray`.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+
+mod tray;
+pub use tray::{desktop_entry_program, run_command_program, tray_agent_program};
 
 #[cfg(test)]
 mod tests;
@@ -55,15 +59,7 @@ pub fn systemd_unit_program(unit: &[u8]) -> Option<PathBuf> {
     if unit.lines().any(|line| line.trim_end().ends_with('\\')) {
         return None;
     }
-    let mut lines = unit.lines().filter_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        (key.trim() == "ExecStart").then_some(value)
-    });
-    let (Some(line), None) = (lines.next(), lines.next()) else {
-        return None;
-    };
-
-    match <[String; 2]>::try_from(systemd_words(line)?) {
+    match <[String; 2]>::try_from(systemd_words(only_value(unit, "ExecStart")?)?) {
         // Absolute, which no executable prefix (`-`, `@`, `:`, `+`, `!`) can be.
         Ok([program, daemon]) if daemon == "daemon" && program.starts_with('/') => {
             Some(PathBuf::from(program))
@@ -77,6 +73,13 @@ pub fn systemd_unit_program(unit: &[u8]) -> Option<PathBuf> {
 /// not UTF-8, names a `Program` of its own, or has other than one `ProgramArguments` of an absolute path
 /// followed by `daemon` and nothing else.
 pub fn launch_agent_program(plist: &[u8]) -> Option<PathBuf> {
+    agent_program(plist, &["<string>daemon</string>"])
+}
+
+/// The program of the LaunchAgent in `plist` whose `ProgramArguments` are an absolute path followed by
+/// `arguments`, each as the element that holds it, and nothing else. `None` when that cannot be told for
+/// sure, as [`launch_agent_program`] says.
+fn agent_program(plist: &[u8], arguments: &[&str]) -> Option<PathBuf> {
     let plist = without_comments(std::str::from_utf8(plist).ok()?)?;
     if plist.contains("<key>Program</key>") {
         return None;
@@ -85,12 +88,28 @@ pub fn launch_agent_program(plist: &[u8]) -> Option<PathBuf> {
         after_only(&plist, "<key>ProgramArguments</key>")?,
         "<array>",
     )?;
-    let (program, rest) = past(rest, "<string>")?.split_once("</string>")?;
-    past(past(rest, "<string>daemon</string>")?, "</array>")?;
+    let (program, mut rest) = past(rest, "<string>")?.split_once("</string>")?;
+    for argument in arguments {
+        rest = past(rest, argument)?;
+    }
+    past(rest, "</array>")?;
 
     xml_unescaped(program)
         .filter(|program| program.starts_with('/'))
         .map(PathBuf::from)
+}
+
+/// The value of the only line of `text` that sets `key`, or `None` when none does or several do.
+fn only_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut values = text.lines().filter_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name.trim() == key).then_some(value)
+    });
+
+    match (values.next(), values.next()) {
+        (Some(value), None) => Some(value),
+        _ => None,
+    }
 }
 
 /// `xml` without its comments, or `None` when one of them is not closed.
@@ -191,7 +210,7 @@ fn systemd_words(line: &str) -> Option<Vec<String>> {
     let mut rest = line.trim();
     while !rest.is_empty() {
         let (word, after) = match rest.strip_prefix('"') {
-            Some(quoted) => quoted_word(quoted)?,
+            Some(quoted) => quoted_word(quoted, "\"\\")?,
             None => {
                 let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
                 let (word, after) = rest.split_at(end);
@@ -205,7 +224,8 @@ fn systemd_words(line: &str) -> Option<Vec<String>> {
         if !(after.is_empty() || after.starts_with(char::is_whitespace)) {
             return None;
         }
-        words.push(without_specifiers(&word)?);
+        // A single `%` is a specifier, which only systemd can expand.
+        words.push(undoubled(&word, '%')?);
         rest = after.trim_start();
     }
 
@@ -213,28 +233,28 @@ fn systemd_words(line: &str) -> Option<Vec<String>> {
 }
 
 /// The word `quoted` begins with, its opening quote taken off already, and what follows its closing one.
-fn quoted_word(quoted: &str) -> Option<(String, &str)> {
+/// `escaped` holds the characters that stand in the word only behind a backslash, `"` and `\` among them;
+/// `None` for one that does not, for a backslash before any other, or with no closing quote.
+fn quoted_word<'a>(quoted: &'a str, escaped: &str) -> Option<(String, &'a str)> {
     let mut word = String::new();
     let mut characters = quoted.chars();
     loop {
         match characters.next()? {
             '"' => return Some((word, characters.as_str())),
-            '\\' => match characters.next()? {
-                escaped @ ('"' | '\\') => word.push(escaped),
-                _ => return None,
-            },
+            '\\' => word.push(characters.next().filter(|next| escaped.contains(*next))?),
+            bare if escaped.contains(bare) => return None,
             other => word.push(other),
         }
     }
 }
 
-/// `word` with each `%%` read as the `%` it stands for, or `None` when it holds a specifier, which only
-/// systemd can expand.
-fn without_specifiers(word: &str) -> Option<String> {
-    let parts: Vec<&str> = word.split("%%").collect();
+/// `text` with each doubled `mark` read as the one it stands for, or `None` when one stands alone, which
+/// means something Keepster does not write.
+fn undoubled(text: &str, mark: char) -> Option<String> {
+    let parts: Vec<&str> = text.split(&String::from_iter([mark, mark])).collect();
 
     parts
         .iter()
-        .all(|part| !part.contains('%'))
-        .then(|| parts.join("%"))
+        .all(|part| !part.contains(mark))
+        .then(|| parts.join(mark.encode_utf8(&mut [0; 4])))
 }

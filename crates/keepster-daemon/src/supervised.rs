@@ -14,14 +14,9 @@ use keepster_cli::{DaemonClient, InstallArgs, ServiceCommand, UninstallArgs, exi
 use keepster_service::RuntimeDirCleared;
 use keepster_service::autostart::{self, Autostart};
 
-use self::tray::{Said, tray_installed};
+use crate::service_manager::{START_PATIENCE, blocking};
+use crate::tray_report::{Said, tray_installed};
 use crate::{erasing, update};
-
-pub(crate) mod tray;
-
-/// How long a daemon the service manager was asked to start has to answer: its start recovers every
-/// Root's index first, which on a large store is not instant.
-pub(crate) const START_PATIENCE: Duration = Duration::from_secs(20);
 
 /// What to tell a person whose autostart was never installed.
 const INSTALL_HINT: &str = "run `keepster install`";
@@ -332,20 +327,6 @@ fn runtime_dir_cleared() -> (u8, bool) {
     }
 
     (exit::SUCCESS, false)
-}
-
-/// Run a platform step off the async runtime: each one starts a process and waits for it.
-pub(crate) async fn blocking<T: Send + 'static>(
-    step: impl FnOnce() -> Result<T, autostart::ServiceError> + Send + 'static,
-) -> Result<T, autostart::ServiceError> {
-    tokio::task::spawn_blocking(step)
-        .await
-        .unwrap_or_else(|error| {
-            Err(autostart::ServiceError {
-                step: "run a platform step".to_owned(),
-                detail: error.to_string(),
-            })
-        })
 }
 
 /// What the platform says about the unit, whether a daemon answers, and whether coverage survives

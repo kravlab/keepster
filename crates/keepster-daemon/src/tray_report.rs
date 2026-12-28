@@ -12,9 +12,16 @@ pub(crate) enum Said {
     NotDone(String),
 }
 
-/// What is said of a tray that is left to start at the next graphical login.
-const AT_NEXT_LOGIN: &str =
-    "there is no graphical session now, so the tray starts at the next graphical login";
+/// What is said where there is no graphical session to start a tray in, `running` saying whether one is
+/// running now: that one was left alone, and otherwise the tray starts at the next login.
+fn without_session(running: bool) -> &'static str {
+    if running {
+        "there is no graphical session now, so no tray was started; one already running was left alone, \
+         and goes on as the previous release until it is quit"
+    } else {
+        "there is no graphical session now, so the tray starts at the next graphical login"
+    }
+}
 
 /// What installing the tray's autostart did, said honestly of a machine with no graphical session now,
 /// and of a tray running from before that could not be ended: then the tray asked for is not the one
@@ -25,9 +32,11 @@ pub(super) fn tray_installed(installed: &tray::TrayInstalled) -> Said {
             "installed {}; the tray is running, and starts again at every graphical login",
             installed.entry
         )),
-        tray::TrayStart::NextLogin => {
-            Said::Done(format!("installed {}; {AT_NEXT_LOGIN}", installed.entry))
-        }
+        tray::TrayStart::NextLogin { running } => Said::Done(format!(
+            "installed {}; {}",
+            installed.entry,
+            without_session(running)
+        )),
         tray::TrayStart::RunningUnknown => Said::Done(format!(
             "installed {}; whether a tray is running could not be told, for lack of a per-user \
              runtime directory, so none was ended or started, and the tray starts at the next \
@@ -79,18 +88,8 @@ pub(crate) fn tray_updated(restarted: &Result<tray::TrayRestart, ServiceError>) 
         Ok(tray::TrayRestart::Start(tray::TrayStart::Started)) => {
             return Said::Done("the new tray was started".to_owned());
         }
-        Ok(tray::TrayRestart::NextLogin { running: true }) => {
-            return Said::Done(
-                "there is no graphical session now, so no tray was started; one already running was \
-                 left alone, and goes on as the previous release until it is quit"
-                    .to_owned(),
-            );
-        }
-        Ok(
-            tray::TrayRestart::NextLogin { running: false }
-            | tray::TrayRestart::Start(tray::TrayStart::NextLogin),
-        ) => {
-            return Said::Done(AT_NEXT_LOGIN.to_owned());
+        Ok(tray::TrayRestart::Start(tray::TrayStart::NextLogin { running })) => {
+            return Said::Done(without_session(*running).to_owned());
         }
         Ok(tray::TrayRestart::Start(tray::TrayStart::NotReplaced(not_ended))) => not_ended,
         Err(error) => return Said::NotDone(format!("the tray was not restarted: {error}")),
@@ -135,13 +134,31 @@ mod tests {
     fn without_a_graphical_session_the_install_says_when_the_tray_will_start() {
         let Said::Done(said) = tray_installed(&TrayInstalled {
             entry: "/home/u/.config/autostart/keepster-tray.desktop".to_owned(),
-            start: TrayStart::NextLogin,
+            start: TrayStart::NextLogin { running: false },
         }) else {
             panic!("nothing was left undone");
         };
 
         assert!(said.contains("no graphical session now"), "{said}");
         assert!(said.contains("next graphical login"), "{said}");
+    }
+
+    #[test]
+    fn without_a_graphical_session_the_install_says_a_running_tray_goes_on_until_it_is_quit() {
+        let said = tray_installed(&TrayInstalled {
+            entry: "/home/u/.config/autostart/keepster-tray.desktop".to_owned(),
+            start: TrayStart::NextLogin { running: true },
+        });
+
+        assert_eq!(
+            said,
+            Said::Done(
+                "installed /home/u/.config/autostart/keepster-tray.desktop; there is no graphical \
+                 session now, so no tray was started; one already running was left alone, and goes on \
+                 as the previous release until it is quit"
+                    .to_owned()
+            )
+        );
     }
 
     #[test]
@@ -211,15 +228,11 @@ mod tests {
                 "the new tray was started",
             ),
             (
-                TrayRestart::Start(TrayStart::NextLogin),
-                "so the tray starts at the next graphical login",
-            ),
-            (
-                TrayRestart::NextLogin { running: true },
+                TrayRestart::Start(TrayStart::NextLogin { running: true }),
                 "one already running was left alone",
             ),
             (
-                TrayRestart::NextLogin { running: false },
+                TrayRestart::Start(TrayStart::NextLogin { running: false }),
                 "so the tray starts at the next graphical login",
             ),
         ] {

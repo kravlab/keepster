@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use keepster_cli::exit;
 
+use super::replace::rename_file;
 use super::restart::{Daemon, Silent, another_installations, answering, restarted};
 use super::{Failed, Record, Swapped};
 
@@ -23,6 +24,8 @@ pub(super) async fn undo(mut swapped: Swapped, control_path: &Path, silent: &Sil
     let Record {
         from, to, newer, ..
     } = &swapped.record;
+    // As text, which is how a daemon names its version.
+    let (from, to) = (from.to_string(), to.to_string());
     // With a file not put back, which release comes up is not known, and any is better than none.
     let daemon = match restarted(control_path, |version| !whole || version == from).await {
         // The one running before may never have been stopped.
@@ -34,7 +37,7 @@ pub(super) async fn undo(mut swapped: Swapped, control_path: &Path, silent: &Sil
         restarted => restarted.map_err(|silent| silent.why),
     };
     let why = undone(
-        to,
+        &to,
         &silent.why,
         &put_back,
         &daemon,
@@ -83,9 +86,7 @@ pub(super) async fn resume(mut swapped: Swapped) -> Failed {
 fn put_back(swapped: &mut Swapped) -> Result<(), String> {
     swapped.marker.undoing(&swapped.record);
 
-    swapped
-        .files
-        .put_back(&mut |from, to| std::fs::rename(from, to))
+    swapped.files.put_back(&mut rename_file)
 }
 
 /// End the undoing of `swapped`, with `why` for the person. The marker and the copies go only when every
@@ -95,11 +96,7 @@ fn ended(swapped: Swapped, whole: bool, why: String) -> Failed {
         swapped.marker.end(&swapped.installation);
     }
 
-    Failed {
-        why,
-        say_unchanged: false,
-        code: exit::OTHER,
-    }
+    Failed::told_as_is(why, exit::OTHER)
 }
 
 /// What a person is told of the Update to `to` that was not confirmed because of `why`: whether the

@@ -26,6 +26,16 @@ impl Failed {
             code,
         }
     }
+
+    /// A failure of which a person is told `why` and no more, ending the command with `code`: the
+    /// installation is not, or may not be, as it was, or `why` says itself that nothing was changed.
+    pub(super) fn told_as_is(why: String, code: u8) -> Self {
+        Self {
+            why,
+            say_unchanged: false,
+            code,
+        }
+    }
 }
 
 /// What fails before the installation is touched leaves it as it was.

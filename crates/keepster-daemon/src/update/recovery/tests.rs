@@ -68,8 +68,8 @@ fn copies_stay_while_an_update_is_recorded_as_unfinished() {
     let mut marker = Marker::lock(installation.directory()).expect("the marker");
     marker
         .record(&Record {
-            from: INSTALLED.to_owned(),
-            to: "99.0.0".to_owned(),
+            from: INSTALLED.parse().expect("a version"),
+            to: Version::new(99, 0, 0),
             newer: true,
             suffix: "0123456789abcdef".to_owned(),
             phase: Phase::Undoing,

@@ -7,6 +7,8 @@
 //! The stand-in tray is built only with the `test-stand-ins` feature, which the merge gate's
 //! `--all-features` enables; without it these tests are left out.
 
+#[cfg(target_os = "linux")]
+mod session;
 mod stand_in;
 
 use std::ffi::OsString;

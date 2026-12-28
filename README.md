@@ -77,13 +77,14 @@ keepster update --version 0.1.0 --yes    # to a named release, here back to an o
 
 `keepster update` checks the release against `SHA256SUMS`, replaces the running `keepster` and the
 `keepster-tray` beside it, and restarts the daemon, when it starts at login from there, and the tray, when
-there is one. If the new daemon does not come up, the previous release is put back.
+there is one and it does not start at login from somewhere else. If the new daemon does not come up, the
+previous release is put back.
 
 `--version` installs the release it names. Going back to an older one needs `--yes` as well, because
 history written in a newer format stays unreadable to it.
 
-Two other ways stay supported, and both leave the new tray running unless `--no-tray` is given. Release
-0.1.0 has no `keepster update`, so use one of them to leave it:
+Two other ways stay supported, and both leave the new tray running unless `--no-tray` is given or there is no
+graphical session. Release 0.1.0 has no `keepster update`, so use one of them to leave it:
 
 - **Install script**: run it again with the `KEEPSTER_INSTALL_DIR` and arguments of the first time, but
   without that `KEEPSTER_VERSION`, which would install the same release again. Without `--no-tray` it

@@ -19,7 +19,10 @@ pub enum TrayStart {
     Started,
     /// There is no graphical session to show it in, so none was started and a tray already running was
     /// left alone: the autostart entry, where there is one, starts it at the next graphical login.
-    NextLogin,
+    NextLogin {
+        /// Whether a tray is running now, which goes on as it is until it is quit.
+        running: bool,
+    },
     /// Whether a tray is running could not be told: this user has no per-user runtime directory, so there
     /// is no tray's lock to look at. None was ended or started, as one started from here would find no
     /// directory for its lock and exit. The autostart entry, where there is one, starts the tray at the

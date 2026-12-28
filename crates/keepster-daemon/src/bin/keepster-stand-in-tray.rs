@@ -87,8 +87,8 @@ async fn hold(ignore_term: bool) -> ExitCode {
     let _lock =
         match keepster_service::lock_pid_file(&runtime_dir.join(keepster_service::TRAY_PID_FILE)) {
             Ok(lock) => lock,
-            Err(keepster_service::PidLockError::Held { .. }) => return ExitCode::SUCCESS,
-            Err(keepster_service::PidLockError::Io(error)) => {
+            Err(keepster_service::LockError::Held { .. }) => return ExitCode::SUCCESS,
+            Err(keepster_service::LockError::Io(error)) => {
                 eprintln!("keepster-stand-in-tray: the tray's lock could not be taken: {error}");
                 return ExitCode::FAILURE;
             }

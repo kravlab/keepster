@@ -67,7 +67,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
 # The release's version against this build's, and its archive against its `SHA256SUMS` line.
-semver = "1.0.28"
+semver = { version = "1.0.28", features = ["serde"] }
 sha2 = "0.11.0"
 # The download and what is unpacked from it, outside the installation directory until they are checked.
 tempfile = "3.27.0"

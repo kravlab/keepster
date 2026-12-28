@@ -10,6 +10,9 @@ mod replace;
 mod restart;
 mod start;
 
+pub use super::program::{desktop_entry_program, run_command_program, tray_agent_program};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use replace::left_without_session;
 #[cfg(any(target_os = "linux", windows))]
 use replace::replace_running_tray;
 pub use replace::{END_PATIENCE, TrayEnded, TrayNotEnded, end_running};
@@ -160,7 +163,7 @@ fn existing(tray: &Path) -> Result<(), super::ServiceError> {
     ))
 }
 
-pub use platform::{entry_location, install, uninstall};
+pub use platform::{entry_location, install, installed_program, uninstall};
 
 /// Linux: an XDG autostart entry.
 #[cfg(target_os = "linux")]
@@ -172,6 +175,12 @@ mod platform {
     pub fn entry_location() -> Option<PathBuf> {
         super::super::platform::config_dir()
             .map(|config| config.join("autostart").join(DESKTOP_FILE))
+    }
+
+    /// The tray the autostart entry starts, or `None` when there is no entry to read or
+    /// [`desktop_entry_program`] cannot tell.
+    pub fn installed_program() -> Option<PathBuf> {
+        desktop_entry_program(&std::fs::read(entry_location()?).ok()?)
     }
 
     /// Whether this command runs inside a graphical session, by the displays its environment names.
@@ -201,7 +210,7 @@ mod platform {
                 })
             })?
         } else {
-            TrayStart::NextLogin
+            left_without_session()
         };
 
         Ok(TrayInstalled {
@@ -249,6 +258,12 @@ mod platform {
         })
     }
 
+    /// The tray the agent starts, or `None` when there is no agent to read or [`tray_agent_program`]
+    /// cannot tell.
+    pub fn installed_program() -> Option<PathBuf> {
+        tray_agent_program(&std::fs::read(entry_location()?).ok()?)
+    }
+
     /// Whether this command runs inside a login at the screen, by what launchd says it manages.
     pub(super) fn in_graphical_session() -> bool {
         std::process::Command::new("launchctl")
@@ -282,7 +297,7 @@ mod platform {
                 let _ = remove_file(&plist);
             })?
         } else {
-            TrayStart::NextLogin
+            left_without_session()
         };
 
         Ok(TrayInstalled {
@@ -339,6 +354,12 @@ mod platform {
             r"HKCU\{}\{RUN_VALUE}",
             crate::windows::RUN_KEY
         )))
+    }
+
+    /// The tray the `Run` value starts, or `None` when there is no value of text to read or
+    /// [`run_command_program`] cannot tell.
+    pub fn installed_program() -> Option<PathBuf> {
+        run_command_program(&crate::windows::run_value_text(RUN_VALUE)?)
     }
 
     /// Write the Start-menu shortcut and the `Run` value, then end the tray already running and start
@@ -413,6 +434,11 @@ mod platform {
     const UNSUPPORTED: &str = "this platform has no session Keepster can start a tray in";
 
     pub fn entry_location() -> Option<PathBuf> {
+        None
+    }
+
+    /// Always `None`: with no session to start a tray in there is no entry whose program could be read.
+    pub fn installed_program() -> Option<PathBuf> {
         None
     }
 

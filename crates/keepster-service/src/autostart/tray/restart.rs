@@ -13,11 +13,9 @@ use super::replace::replace_through_agent;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use super::{
     existing,
-    replace::{replace_running_tray, tray_lock},
+    replace::{replace_running_tray, tray_lock, tray_runs},
     spawn_detached,
 };
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-use crate::{PidLockHolder, pid_lock_holder};
 
 /// What [`restart`] came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,14 +23,9 @@ pub enum TrayRestart {
     /// The installation has no tray: none holds the tray's lock and there is no autostart entry. Nothing
     /// was ended or started.
     NoTray,
-    /// There is no graphical session to show a tray in, so nothing was ended or started.
-    NextLogin {
-        /// Whether a tray is running now, which was left alone. When none is, the installation has a
-        /// tray by its autostart entry, which starts it at the next graphical login.
-        running: bool,
-    },
     /// What starting the new tray came to. It is [`TrayStart::RunningUnknown`] also when there is no
-    /// per-user runtime directory, in which case nothing else was checked.
+    /// per-user runtime directory, in which case nothing else was checked. With
+    /// [`TrayStart::NextLogin`] and no tray running, the installation has a tray by its autostart entry.
     Start(TrayStart),
 }
 
@@ -42,7 +35,7 @@ pub enum TrayRestart {
 ///
 /// [`TrayRestart::NoTray`] is an installation without a tray: no autostart entry exists and nobody holds
 /// the tray's lock. Without a graphical session a running tray is left alone, and
-/// [`TrayRestart::NextLogin`] says so, and whether there is one.
+/// [`TrayStart::NextLogin`] says so, and whether there is one.
 ///
 /// Without a per-user runtime directory — no `XDG_RUNTIME_DIR` on Linux, as under cron or `su` — the
 /// answer is [`TrayStart::RunningUnknown`], whatever the autostart says and with nothing else checked: a
@@ -72,12 +65,6 @@ pub fn restart(tray: &Path) -> Result<TrayRestart, ServiceError> {
     }
 }
 
-/// Whether a tray holds the lock at `lock`.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn tray_runs(lock: &Path) -> bool {
-    pid_lock_holder(lock) != PidLockHolder::Free
-}
-
 /// Whether the installation has a tray: one is `running` now, or `entry_exists` finds its autostart
 /// entry. The entry is not looked for when the running tray already answers.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -103,7 +90,7 @@ fn replace_in_session(
 ) -> Result<TrayRestart, ServiceError> {
     existing(tray)?;
     if !in_session() {
-        return Ok(TrayRestart::NextLogin { running });
+        return Ok(TrayRestart::Start(TrayStart::NextLogin { running }));
     }
 
     replace().map(TrayRestart::Start)
@@ -220,7 +207,7 @@ mod tests {
 
             assert_eq!(
                 restarted.expect("nothing failed"),
-                TrayRestart::NextLogin { running }
+                TrayRestart::Start(TrayStart::NextLogin { running })
             );
         }
     }

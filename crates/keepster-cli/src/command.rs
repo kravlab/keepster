@@ -137,8 +137,8 @@ pub enum Command {
     ///
     /// The release is checked against its `SHA256SUMS` and put in place of the running `keepster` and the
     /// tray beside it; a latest release that is not newer changes nothing. Then the daemon is restarted,
-    /// when its autostart is installed and runs this `keepster`, and the tray, when there is one. When the
-    /// new daemon does not come up, the update is undone.
+    /// when its autostart is installed and runs this `keepster`, and the tray, when there is one and its
+    /// autostart does not run another. When the new daemon does not come up, the update is undone.
     ///
     /// `--version` may name an older release. Going back to one needs `--yes`: history written in a newer
     /// store or Segment format stays unreadable to it.

@@ -26,13 +26,17 @@ start one. A reader who finds no "Update" in the tray menu will reasonably ask w
 - **The binaries replaced are those beside the running `keepster`**, whatever directory that is.
 - **The set of running parts is kept.** The daemon is restarted if its autostart is installed; the tray only if its
   autostart entry exists or it is running now. Configuration is not touched.
-- **Another installation's daemon is left alone.** An autostart that can be seen to run another `keepster` than the
-  one updated is neither started nor restarted, and the Update says so and stands. The program is read from the unit,
-  the agent or the task; where it cannot be told for sure, the daemon is taken for this installation's. systemd
-  drop-ins are not read.
+- **Another installation's daemon and tray are left alone.** An autostart that can be seen to run another `keepster`
+  than the one updated is neither started nor restarted, and the Update says so and stands. The program is read from
+  the unit, the agent or the task; where it cannot be told for sure, the daemon is taken for this installation's.
+  systemd drop-ins are not read. The tray's autostart is read the same way, from the XDG entry, the LaunchAgent or the
+  `Run` value: where it can be seen to run another tray than the one beside the `keepster` updated, no tray is ended
+  or started, and the Update says so and stands. Where that program cannot be told for sure, or there is no entry, the
+  tray is taken for this installation's.
 - **The running tray is ended through its lock file.** The CLI reads the pid from `tray.pid`, ends that process,
   waits for the lock to be released and starts the new tray. `keepster install` does the same, so re-running the
-  install script, or installing by hand, also leaves the new tray running.
+  install script, or installing by hand, also leaves the new tray running. Without a graphical session neither ends or
+  starts a tray: one already running goes on as the previous release until it is quit, and both say so.
 - **Files are replaced before anything restarts**, with the old ones kept aside, on every platform, so the capture
   gap is the restart alone. On Windows an old file is moved aside; elsewhere it is hard-linked or copied aside and
   the new one renamed over it, so `keepster` is never missing. The files kept aside are the rollback: if the

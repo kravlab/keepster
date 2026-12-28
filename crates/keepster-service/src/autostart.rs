@@ -256,6 +256,7 @@ mod platform {
         None
     }
 
+    /// Always `None`: with no service manager there is no unit whose program could be read.
     pub fn installed_program() -> Option<PathBuf> {
         None
     }

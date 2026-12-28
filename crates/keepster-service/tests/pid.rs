@@ -1,9 +1,7 @@
 //! Who holds a pid file's lock (issue 49): what `keepster install` reads before it ends a running tray,
 //! told from the lock itself rather than from what the file says.
 
-use keepster_service::{
-    Pid, PidLockError, PidLockHolder, lock_file, lock_pid_file, pid_lock_holder,
-};
+use keepster_service::{LockError, Pid, PidLockHolder, lock_file, lock_pid_file, pid_lock_holder};
 
 #[test]
 fn a_pid_file_that_does_not_exist_is_free_and_is_not_created() {
@@ -51,7 +49,7 @@ fn a_locked_file_is_refused_to_anyone_else_until_it_is_dropped() {
 
     assert!(matches!(
         lock_file(&path),
-        Err(PidLockError::Held { pid: None })
+        Err(LockError::Held { pid: None })
     ));
     drop(held);
     assert!(lock_file(&path).is_ok(), "released with its holder");

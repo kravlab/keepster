@@ -9,7 +9,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use keepster_cli::exit;
-use keepster_service::PidLockError;
+use keepster_service::LockError;
+use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use super::Failed;
@@ -22,9 +23,9 @@ const NAME: &str = ".keepster-update.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Record {
     /// The version replaced.
-    pub(super) from: String,
+    pub(super) from: Version,
     /// The version put in its place.
-    pub(super) to: String,
+    pub(super) to: Version,
     /// Whether that is the newer one.
     pub(super) newer: bool,
     /// What the names of the files kept aside end with.
@@ -64,7 +65,7 @@ impl Marker {
     }
 
     /// Lock the marker in `directory`, making an empty one when there is none.
-    pub(super) fn lock(directory: &Path) -> Result<Self, PidLockError> {
+    pub(super) fn lock(directory: &Path) -> Result<Self, LockError> {
         let path = Self::path_in(directory);
         let file = keepster_service::lock_file(&path)?;
 
@@ -74,8 +75,8 @@ impl Marker {
     /// Lock the marker of `installation` for an Update of it, refusing beside another one that holds it.
     pub(super) fn of(installation: &Installation) -> Result<Self, Failed> {
         Self::lock(installation.directory()).map_err(|error| match error {
-            PidLockError::Held { .. } => conflict("another update of this installation is running"),
-            PidLockError::Io(error) => unusable(&Self::path_in(installation.directory()), &error),
+            LockError::Held { .. } => conflict("another update of this installation is running"),
+            LockError::Io(error) => unusable(&Self::path_in(installation.directory()), &error),
         })
     }
 
@@ -132,7 +133,8 @@ impl Marker {
         Ok(())
     }
 
-    /// What it says, or `None` when no Update had begun: it is empty, or its first line was cut short.
+    /// What it says, or `None` when no Update had begun: it is empty, or its first line was cut short. A line
+    /// that is no record, as one naming something that is no version, is passed over like one cut short.
     pub(super) fn recorded(&self) -> io::Result<Option<Record>> {
         let mut said = Vec::new();
         let mut file = &self.file;

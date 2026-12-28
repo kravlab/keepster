@@ -347,14 +347,14 @@ async fn lock_pid_file(path: &Path) -> Result<keepster_service::PidLock, StartEr
     loop {
         match keepster_service::lock_pid_file(path) {
             Ok(lock) => return Ok(lock),
-            Err(keepster_service::PidLockError::Held { pid }) if attempt >= ATTEMPTS => {
+            Err(keepster_service::LockError::Held { pid }) if attempt >= ATTEMPTS => {
                 return Err(StartError::AlreadyRunning { pid });
             }
-            Err(keepster_service::PidLockError::Held { .. }) => {
+            Err(keepster_service::LockError::Held { .. }) => {
                 attempt += 1;
                 tokio::time::sleep(PAUSE).await;
             }
-            Err(keepster_service::PidLockError::Io(error)) => return Err(error.into()),
+            Err(keepster_service::LockError::Io(error)) => return Err(error.into()),
         }
     }
 }

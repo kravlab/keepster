@@ -29,7 +29,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 mod run_key;
-pub(crate) use run_key::{RUN_KEY, delete_run_value, has_run_value, set_run_value};
+pub(crate) use run_key::{RUN_KEY, delete_run_value, has_run_value, run_value_text, set_run_value};
 
 /// `PHCM_EXPOSE_PLACEHOLDERS` from `ntifs.h`, which `windows-sys` does not define.
 const PHCM_EXPOSE_PLACEHOLDERS: i8 = 2;

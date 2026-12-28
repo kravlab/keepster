@@ -129,11 +129,8 @@ async fn work(
     .await
     .unwrap_or_else(|error| {
         // What a task that panicked had done by then is not known.
-        Err(Failed {
-            why: format!("the update stopped unexpectedly: {error}"),
-            say_unchanged: false,
-            code: exit::OTHER,
-        })
+        let why = format!("the update stopped unexpectedly: {error}");
+        Err(Failed::told_as_is(why, exit::OTHER))
     })?;
 
     match outcome {
@@ -172,7 +169,7 @@ fn run(
     attempt.uninterrupted(|| installation.check_writable())?;
     let program = match recovery::recover(attempt, &installation, &daemon)? {
         Recovered::Clear(program) => program,
-        Recovered::Unfinished(swapped) => return Ok(Outcome::BrokenOff(swapped, named)),
+        Recovered::Unfinished(swapped) => return Ok(Outcome::BrokenOff(*swapped, named)),
     };
     let releases = Releases::from_setting(setting)?;
     let installed = Version::parse(INSTALLED)
@@ -203,8 +200,8 @@ fn run(
     let suffix =
         getrandom::u64().map_err(|error| format!("no random name could be made: {error}"))?;
     let record = Record {
-        from: INSTALLED.to_owned(),
-        to: wanted.version.to_string(),
+        from: installed.clone(),
+        to: wanted.version.clone(),
         newer: wanted.version.cmp_precedence(&installed) == Ordering::Greater,
         suffix: format!("{suffix:016x}"),
         phase: Phase::Replacing,
@@ -217,7 +214,7 @@ fn run(
         &record.suffix,
         cfg!(windows),
         &mut |original, link| std::fs::hard_link(original, link),
-        &mut |from, to| std::fs::rename(from, to),
+        &mut replace::rename_file,
     );
     let files = match replaced {
         Ok(files) => files,

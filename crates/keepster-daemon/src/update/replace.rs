@@ -47,6 +47,12 @@ struct Moved {
     staged: PathBuf,
 }
 
+/// `std::fs::rename`, as [`replace`] and [`Replaced::put_back`] take it: what they are given everywhere
+/// but in a test of a rename failing.
+pub(super) fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
 /// Replace every installed file of `files`, one after another in the order given, keeping each old one as
 /// `<name>.old-<suffix>`, and return them as they can be put back. A failure leaves the directory as it
 /// was, unless putting an old file back fails too, which the error says, with where that file is. What
@@ -111,10 +117,9 @@ pub(super) fn replace(
     }
     remove(&staged);
 
-    Err(Failed {
-        why,
-        say_unchanged: put_back.is_ok(),
-        code: exit::OTHER,
+    Err(match put_back {
+        Ok(()) => Failed::from(why),
+        Err(_) => Failed::told_as_is(why, exit::OTHER),
     })
 }
 

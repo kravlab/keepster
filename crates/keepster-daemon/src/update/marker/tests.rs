@@ -5,8 +5,8 @@ use super::*;
 /// An Update from 1.0.0 to 2.0.0 at `phase`.
 fn at(phase: Phase) -> Record {
     Record {
-        from: "1.0.0".to_owned(),
-        to: "2.0.0".to_owned(),
+        from: Version::new(1, 0, 0),
+        to: Version::new(2, 0, 0),
         newer: true,
         suffix: "0123456789abcdef".to_owned(),
         phase,
@@ -62,10 +62,8 @@ fn a_replacing_that_could_not_be_put_back_is_left_as_one_to_undo() {
     let record = at(Phase::Replacing);
     let mut marker = Marker::lock(directory.path()).expect("the marker");
     marker.record(&record).expect("written");
-    let failed = Failed {
-        say_unchanged: false,
-        ..Failed::from("the previous keepster could not be put back".to_owned())
-    };
+    let why = "the previous keepster could not be put back".to_owned();
+    let failed = Failed::told_as_is(why, exit::OTHER);
 
     marker.replacing_failed(&installation, &record, &failed);
 
@@ -73,6 +71,20 @@ fn a_replacing_that_could_not_be_put_back_is_left_as_one_to_undo() {
     let marker = Marker::lock(directory.path()).expect("released");
     assert_eq!(marker.recorded().expect("read"), Some(at(Phase::Undoing)));
     assert!(aside.exists(), "the way back");
+}
+
+#[test]
+fn a_line_that_names_no_version_is_no_record() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let line = concat!(
+        r#"{"from":"1.0.0","to":"two","newer":true,"#,
+        r#""suffix":"0123456789abcdef","phase":"replacing"}"#
+    );
+    fs::write(Marker::path_in(directory.path()), line).expect("a marker");
+
+    let marker = Marker::lock(directory.path()).expect("the marker");
+
+    assert_eq!(marker.recorded().expect("read"), None);
 }
 
 #[test]

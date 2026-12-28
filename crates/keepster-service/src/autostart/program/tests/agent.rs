@@ -1,7 +1,21 @@
-//! The program of a LaunchAgent.
+//! The program of a LaunchAgent, the daemon's and the tray's.
 
 use super::super::super::launch_agent;
+use super::super::super::tray::launch_agent as tray_launch_agent;
 use super::*;
+
+#[test]
+fn a_tray_agent_written_for_a_tray_names_that_tray() {
+    for path in UNIX_PATHS {
+        let plist = tray_launch_agent(Path::new(path));
+
+        assert_eq!(
+            tray_agent_program(plist.as_bytes()),
+            Some(PathBuf::from(path)),
+            "{plist}"
+        );
+    }
+}
 
 /// A plist holding `body` in its dictionary.
 fn plist(body: &str) -> String {
@@ -68,6 +82,22 @@ fn an_agent_whose_program_cannot_be_told_for_sure_names_none() {
         format!("{}\n{other}", daemon("/usr/bin/keepster")),
         format!("<key>Program</key>\n<string>/opt/keepster</string>\n{other}"),
     ]);
+}
+
+#[test]
+fn a_tray_agent_whose_program_cannot_be_told_for_sure_names_none() {
+    let tray = arguments("<string>/usr/bin/keepster-tray</string>");
+    for body in [
+        arguments("<string>/usr/bin/keepster-tray</string><string>--quiet</string>"),
+        arguments("<string>keepster-tray</string>"),
+        arguments("<string>/usr/bin/a & b</string>"),
+        format!("{tray}\n{tray}"),
+        format!("<key>Program</key>\n<string>/opt/keepster-tray</string>\n{tray}"),
+    ] {
+        let plist = plist(&body);
+
+        assert_eq!(tray_agent_program(plist.as_bytes()), None, "{plist}");
+    }
 }
 
 #[test]

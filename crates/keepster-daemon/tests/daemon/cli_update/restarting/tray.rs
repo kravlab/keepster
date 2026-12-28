@@ -1,5 +1,7 @@
 //! `keepster update` beside a tray that is running or starts at login: it is replaced by the release's.
 
+#[cfg(target_os = "linux")]
+use keepster_service::autostart::tray::desktop_entry;
 use keepster_service::{PidLockHolder, pid_lock_holder};
 
 use super::{Installation, assert_new, output};
@@ -13,17 +15,23 @@ fn new_tray_binary() -> String {
     format!("#!/bin/sh\nexec '{STAND_IN_TRAY}'\n")
 }
 
-/// An autostart entry of the tray that is the person's own, not what `keepster install` writes.
+/// Write `text` as `sandbox`'s autostart entry of the tray, and return where it is.
 #[cfg(target_os = "linux")]
-const OWN_ENTRY: &str = "[Desktop Entry]\n# mine\nExec=/elsewhere/keepster-tray\n";
-
-/// Write [`OWN_ENTRY`] as `sandbox`'s autostart entry of the tray, and return where it is.
-#[cfg(target_os = "linux")]
-fn own_entry(sandbox: &Sandbox) -> std::path::PathBuf {
+fn write_entry(sandbox: &Sandbox, text: &str) -> std::path::PathBuf {
     let entry = sandbox.tray_entry();
     std::fs::create_dir_all(entry.parent().expect("a parent")).expect("its directory");
-    std::fs::write(&entry, OWN_ENTRY).expect("the entry");
+    std::fs::write(&entry, text).expect("the entry");
     entry
+}
+
+/// Write an autostart entry of the tray that is the person's own, not what `keepster install` writes, and
+/// that runs the tray of `installation`; return where it is and what it holds.
+#[cfg(target_os = "linux")]
+fn own_entry(sandbox: &Sandbox, installation: &Installation) -> (std::path::PathBuf, String) {
+    let tray = installation.files.directory.join("keepster-tray");
+    let text = format!("[Desktop Entry]\n# mine\nExec=\"{}\"\n", tray.display());
+
+    (write_entry(sandbox, &text), text)
 }
 
 #[tokio::test]
@@ -55,7 +63,7 @@ async fn a_running_tray_is_ended_and_the_new_one_holds_the_lock() {
 async fn a_tray_that_starts_at_login_is_started_and_its_entry_is_as_it_was() {
     let sandbox = Sandbox::new();
     let installation = Installation::new(&sandbox);
-    let entry = own_entry(&sandbox);
+    let (entry, written) = own_entry(&sandbox, &installation);
     let tray = new_tray_binary();
     let releases = release(&sandbox, "99.0.0", &[NEW[0], ("keepster-tray", &tray)]);
 
@@ -64,9 +72,45 @@ async fn a_tray_that_starts_at_login_is_started_and_its_entry_is_as_it_was() {
     assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
     let new = new_tray(&tray_lock(&sandbox), None).await;
     assert_eq!(started(&sandbox), [new.0], "started once");
+    assert_eq!(std::fs::read_to_string(&entry).expect("the entry"), written);
+}
+
+/// What an Update says of the tray where its autostart runs the one at `another`.
+#[cfg(target_os = "linux")]
+fn another_installations_tray(another: &std::path::Path) -> String {
+    format!(
+        "the tray's autostart runs another Keepster, {}, so no tray was ended or started\n",
+        another.display()
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_tray_of_another_installation_is_left_running_and_that_is_said() {
+    let sandbox = Sandbox::new();
+    let installation = Installation::new(&sandbox);
+    let (mut old, old_pid) = old_tray(&sandbox, false).await;
+    // The autostart runs the tray that is running, which is not the one beside the `keepster` updated.
+    let another = sandbox.scratch("old").join("keepster-tray");
+    let written = desktop_entry(&another);
+    let entry = write_entry(&sandbox, &written);
+    let releases = release(&sandbox, "99.0.0", &NEW);
+
+    let run = installation.update(&sandbox, &releases).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    assert_new(&installation.contents(), &NEW);
+    assert!(old.try_wait().expect("its status").is_none(), "it runs on");
     assert_eq!(
-        std::fs::read_to_string(&entry).expect("the entry"),
-        OWN_ENTRY
+        pid_lock_holder(&tray_lock(&sandbox)),
+        PidLockHolder::Held { pid: Some(old_pid) }
+    );
+    assert_eq!(started(&sandbox), [old_pid], "no new tray was started");
+    assert_eq!(std::fs::read_to_string(&entry).expect("the entry"), written);
+    let stdout = text(&run.stdout);
+    assert!(
+        stdout.ends_with(&another_installations_tray(&another)),
+        "{stdout}"
     );
 }
 
@@ -129,7 +173,7 @@ async fn without_a_graphical_session_a_running_tray_is_left_alone_and_that_is_sa
 async fn without_a_graphical_session_a_tray_not_running_is_left_to_the_next_login() {
     let sandbox = Sandbox::new();
     let installation = Installation::new(&sandbox);
-    own_entry(&sandbox);
+    own_entry(&sandbox, &installation);
     let releases = release(&sandbox, "99.0.0", &NEW);
     let mut update = installation.command(&sandbox, &releases);
     update.env_remove("DISPLAY");
@@ -143,6 +187,28 @@ async fn without_a_graphical_session_a_tray_not_running_is_left_to_the_next_logi
         stdout.ends_with(
             "there is no graphical session now, so the tray starts at the next graphical login\n"
         ),
+        "{stdout}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn without_a_runtime_directory_another_installations_tray_is_still_told_apart() {
+    let sandbox = Sandbox::new();
+    let installation = Installation::new(&sandbox);
+    let another = sandbox.scratch("another").join("keepster-tray");
+    write_entry(&sandbox, &desktop_entry(&another));
+    let releases = release(&sandbox, "99.0.0", &NEW);
+    let mut update = installation.command(&sandbox, &releases);
+    update.env_remove("XDG_RUNTIME_DIR");
+
+    let run = output(update).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    assert_eq!(started(&sandbox), [], "no tray was started");
+    let stdout = text(&run.stdout);
+    assert!(
+        stdout.ends_with(&another_installations_tray(&another)),
         "{stdout}"
     );
 }
@@ -177,7 +243,7 @@ async fn without_a_runtime_directory_a_running_tray_is_not_said_to_be_absent() {
 async fn without_a_runtime_directory_no_tray_is_started_for_an_autostart_entry() {
     let sandbox = Sandbox::new();
     let installation = Installation::new(&sandbox);
-    let entry = own_entry(&sandbox);
+    let (entry, written) = own_entry(&sandbox, &installation);
     let releases = release(&sandbox, "99.0.0", &NEW);
     let mut update = installation.command(&sandbox, &releases);
     update.env_remove("XDG_RUNTIME_DIR");
@@ -188,8 +254,5 @@ async fn without_a_runtime_directory_no_tray_is_started_for_an_autostart_entry()
     let stdout = text(&run.stdout);
     assert!(stdout.ends_with(RUNNING_UNKNOWN), "{stdout}");
     assert_eq!(started(&sandbox), [], "no tray was started");
-    assert_eq!(
-        std::fs::read_to_string(&entry).expect("the entry"),
-        OWN_ENTRY
-    );
+    assert_eq!(std::fs::read_to_string(&entry).expect("the entry"), written);
 }
