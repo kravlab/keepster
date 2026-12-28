@@ -1,7 +1,5 @@
 use super::*;
 
-const TO: &str = "99.0.0";
-
 #[test]
 fn a_supervised_daemon_that_could_not_be_heard_from_is_refused_naming_the_option() {
     let refused = Daemon::of(Autostart::Installed, None).expect_err("nowhere to ask");
@@ -70,6 +68,9 @@ mod answering {
     use tokio::net::UnixListener;
 
     use super::*;
+
+    /// The version waited for.
+    const TO: &str = "99.0.0";
 
     /// Room for a loaded machine, in the tests that end as soon as the answer comes.
     const LONG: Duration = Duration::from_secs(30);
