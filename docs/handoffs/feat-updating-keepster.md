@@ -296,3 +296,11 @@ The same as for #50 above.
 - Reviewed commit: `cd22126d775fe14456a19bf2708ac6400d7c547b`
 - Fix decision: all 13 confirmed findings fixed, none rejected
 - Fix commits: `6a06b913671d14f56deea950030f12319e46d3d6`
+
+## Branch review
+- Branch: `feat/updating-keepster`
+- Primary branch: `main`
+- Fixed point: `aaa37aa8ec3d972847fcab913b93adccbc8a663b`
+- Reviewed commit: `2b44750502a10169ad935b30d6bb430790c23b5e`
+- Fix decision: all 12 confirmed findings fixed, one unconfirmed rejected
+- Fix commits: `b2ffa1b8e6a8bf1b77578b36c06a86b8b71ffe7d`
